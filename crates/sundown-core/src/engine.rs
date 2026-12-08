@@ -341,6 +341,10 @@ impl Engine {
         if self.settings.location.is_none() {
             warnings.push(Warning::LocationEstimated);
         }
+        let neutral = Kelvin::NEUTRAL;
+        if cfg.plan.sunset == neutral && (cfg.plan.bedtime == neutral || !cfg.bedtime_mode) {
+            warnings.push(Warning::NoChangeAtNight);
+        }
         Status {
             now,
             kelvin: Kelvin::from_f64(kelvin).get(),

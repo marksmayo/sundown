@@ -114,14 +114,27 @@ impl DisableState {
         self.pause.is_some()
     }
 
+    /// Drops reasons whose time is up.
+    pub fn expire(&mut self, now: DateTime<Utc>) {
+        if let Some(DisableReason::Paused { until } | DisableReason::UntilSunrise { until }) = &self.pause {
+            if now >= *until {
+                self.pause = None;
+            }
+        }
+        if self.movie_until.is_some_and(|until| now >= until) {
+            self.movie_until = None;
+        }
+    }
+
     /// Every active reason, most important first.
     pub fn active(
         &mut self,
-        _now: DateTime<Utc>,
+        now: DateTime<Utc>,
         foreground: Option<&AppInfo>,
         disabled_apps: &[String],
         disable_fullscreen: bool,
     ) -> Vec<DisableReason> {
+        self.expire(now);
         let mut out = Vec::new();
         if let Some(p) = &self.pause {
             out.push(p.clone());

@@ -1,6 +1,9 @@
 //! Clocks, time zones and local wall-clock times.
 
-use chrono::{DateTime, Duration, Local, NaiveDateTime, NaiveTime, Offset, TimeZone, Utc};
+use chrono::{DateTime, Duration, Local, LocalResult, NaiveDateTime, NaiveTime, Offset, TimeZone, Utc};
+
+/// Longest DST gap we step across when resolving a local time.
+const MAX_GAP_MINUTES: u32 = 180;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -72,7 +75,19 @@ where
     }
 
     fn to_utc(&self, local: NaiveDateTime) -> DateTime<Utc> {
-        // Naive: assume the offset of the current moment applies.
+        // Resolve through the zone's rules so DST is honoured. A time that
+        // happens twice (fall back) uses the first; a time that never
+        // happens (spring forward) moves to the first valid minute after.
+        let mut probe = local;
+        for _ in 0..=MAX_GAP_MINUTES {
+            match self.0.from_local_datetime(&probe) {
+                LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => {
+                    return t.with_timezone(&Utc);
+                }
+                LocalResult::None => probe += Duration::minutes(1),
+            }
+        }
+        // Unreachable for real zones: fall back to the current offset.
         let offset = self.0.offset_from_utc_datetime(&local).fix();
         (local - Duration::seconds(i64::from(offset.local_minus_utc()))).and_utc()
     }

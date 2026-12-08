@@ -160,19 +160,18 @@ impl GammaRamp {
 /// Builds the ramp for `look` on top of the display's original (`base`) ramp.
 pub fn build_ramp(base: &GammaRamp, look: &Look) -> GammaRamp {
     let size = base.size();
-    let identity = GammaRamp::identity(size);
     let b = look.clamped_brightness();
     match look.effect {
         ColorEffect::None => {
             let w = whitepoint(look.kelvin);
             GammaRamp {
-                red: scale(&identity.red, w.r * b),
-                green: scale(&identity.green, w.g * b),
-                blue: scale(&identity.blue, w.b * b),
+                red: scale(&base.red, w.r * b),
+                green: scale(&base.green, w.g * b),
+                blue: scale(&base.blue, w.b * b),
             }
         }
         ColorEffect::Darkroom => {
-            let mut red = scale(&identity.red, b);
+            let mut red = scale(&base.red, b);
             red.reverse();
             GammaRamp {
                 red,

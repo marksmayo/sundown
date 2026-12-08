@@ -17,6 +17,10 @@ pub enum TransitionSpeed {
     Slow,
 }
 
+/// A gap between steps larger than this (sleep/resume, clock change) jumps
+/// straight to the target instead of crawling from a stale colour.
+pub const JUMP_SECONDS: i64 = 300;
+
 /// Typical full transition span (6500 K → 2700 K) in mireds.
 const REFERENCE_SPAN_MIRED: f64 = 1.0e6 / 2700.0 - 1.0e6 / 6500.0;
 
@@ -64,6 +68,9 @@ impl Smoother {
         let (Some(current), Some(last)) = (self.current, self.last) else {
             return self.snap(target, now);
         };
+        if (now - last).num_seconds().abs() > JUMP_SECONDS {
+            return self.snap(target, now);
+        }
         let dt = (now - last).num_milliseconds().max(0) as f64 / 1000.0;
         let goal = to_mired(target);
         let max_step = speed.mired_per_second() * dt;

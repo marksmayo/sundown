@@ -337,6 +337,8 @@ fn b17_movie_mode_and_pauses_expire() {
     clock.advance(Duration::minutes(151));
     assert!(e.tick().disabled.is_empty(), "movie mode lasts 2½ hours");
     e.pause_for(Duration::hours(1));
+    e.tick();
+    clock.advance(Duration::seconds(30)); // disabling fades over ~20 s
     assert_eq!(e.tick().kelvin, 6500);
     clock.advance(Duration::minutes(61));
     let s = e.tick();

@@ -1,7 +1,7 @@
 //! Writing looks to displays through a platform `GammaBackend`.
 
 use crate::ramp::{build_ramp, GammaRamp, Look};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -66,14 +66,65 @@ pub enum DisplayOutcome {
 /// Outcomes per display id.
 pub type ApplyReport = BTreeMap<String, DisplayOutcome>;
 
+/// Ramps read back within this fraction of what we wrote are "unchanged".
+pub const DRIFT_TOLERANCE: f64 = 0.01;
+/// External resets within this window count toward a conflict.
+pub const CONFLICT_WINDOW_SECONDS: i64 = 60;
+/// This many external resets in the window means another app is fighting us.
+pub const CONFLICT_THRESHOLD: usize = 3;
+/// How long to leave the display alone after a conflict.
+pub const CONFLICT_BACKOFF_SECONDS: i64 = 300;
+const SEARCH_ITERATIONS: u32 = 10;
+
 #[derive(Clone, Debug)]
 struct DisplayState {
     info: DisplayInfo,
     original: GammaRamp,
     applied: Option<GammaRamp>,
+    /// Largest deviation from `original` the OS accepted.
+    max_ok: Option<f64>,
+    /// Smallest deviation from `original` the OS rejected.
+    min_bad: Option<f64>,
+    resets: Vec<DateTime<Utc>>,
+    backoff_until: Option<DateTime<Utc>>,
 }
 
-/// Applies looks to every display safely.
+impl DisplayState {
+    fn new(info: DisplayInfo, captured: GammaRamp) -> Self {
+        // A captured ramp that is the wrong size or already tinted (e.g. our
+        // own tint left by a crash) is not a calibration: start from linear.
+        let original = if captured.size() != info.ramp_size || captured.looks_tinted() {
+            GammaRamp::identity(info.ramp_size)
+        } else {
+            captured
+        };
+        DisplayState {
+            info,
+            original,
+            applied: None,
+            max_ok: None,
+            min_bad: None,
+            resets: Vec::new(),
+            backoff_until: None,
+        }
+    }
+
+    fn in_backoff(&self, now: DateTime<Utc>) -> bool {
+        self.backoff_until.is_some_and(|until| now < until)
+    }
+
+    fn accept(&mut self, deviation: f64) {
+        self.max_ok = Some(self.max_ok.map_or(deviation, |m| m.max(deviation)));
+    }
+
+    fn reject(&mut self, deviation: f64) {
+        self.min_bad = Some(self.min_bad.map_or(deviation, |m| m.min(deviation)));
+    }
+}
+
+/// Applies looks to every display safely: preserves calibration, skips
+/// redundant writes, isolates failures, works within OS range limits,
+/// re-applies after external resets and restores on drop.
 pub struct Applier {
     backend: Box<dyn GammaBackend>,
     displays: BTreeMap<String, DisplayState>,
@@ -98,6 +149,7 @@ impl Applier {
     }
 
     /// Re-enumerates displays, capturing the original ramp of new ones.
+    /// Displays whose ramp cannot be read are skipped until the next refresh.
     pub fn refresh_displays(&mut self) -> Result<(), BackendError> {
         let infos = self.backend.displays()?;
         self.displays.retain(|id, _| infos.iter().any(|i| &i.id == id));
@@ -105,55 +157,91 @@ impl Applier {
             if self.displays.contains_key(&info.id) {
                 continue;
             }
-            let original = self.backend.get_ramp(&info.id)?;
-            self.displays.insert(
-                info.id.clone(),
-                DisplayState {
-                    info,
-                    original,
-                    applied: None,
-                },
-            );
+            if let Ok(captured) = self.backend.get_ramp(&info.id) {
+                self.displays
+                    .insert(info.id.clone(), DisplayState::new(info, captured));
+            }
         }
         Ok(())
     }
 
     /// Applies `look` to every display.
-    pub fn apply(&mut self, look: &Look, _now: DateTime<Utc>) -> ApplyReport {
+    pub fn apply(&mut self, look: &Look, now: DateTime<Utc>) -> ApplyReport {
         let mut report = ApplyReport::new();
         for (id, state) in self.displays.iter_mut() {
-            let ramp = build_ramp(&state.original, look);
-            let outcome = match self.backend.set_ramp(id, &ramp) {
-                Ok(()) => {
-                    state.applied = Some(ramp);
-                    DisplayOutcome::Applied
+            let outcome = if state.in_backoff(now) {
+                DisplayOutcome::Conflict
+            } else {
+                state.backoff_until = None;
+                let target = build_ramp(&state.original, look);
+                if state.applied.as_ref() == Some(&target) {
+                    DisplayOutcome::Unchanged
+                } else {
+                    write_within_limits(self.backend.as_mut(), id, state, target)
                 }
-                Err(error) => DisplayOutcome::Failed { error },
             };
             report.insert(id.clone(), outcome);
         }
         report
     }
 
-    /// Re-applies ramps another program has overwritten.
-    pub fn check_drift(&mut self, _now: DateTime<Utc>) -> ApplyReport {
-        ApplyReport::new()
+    /// Re-applies ramps another program has overwritten; backs off when it
+    /// keeps happening, to avoid a flickering tug-of-war.
+    pub fn check_drift(&mut self, now: DateTime<Utc>) -> ApplyReport {
+        let mut report = ApplyReport::new();
+        for (id, state) in self.displays.iter_mut() {
+            if state.in_backoff(now) {
+                continue;
+            }
+            let Some(applied) = state.applied.clone() else {
+                continue;
+            };
+            let Ok(current) = self.backend.get_ramp(id) else {
+                continue;
+            };
+            if current.deviation_from(&applied) <= DRIFT_TOLERANCE {
+                continue;
+            }
+            let window = Duration::seconds(CONFLICT_WINDOW_SECONDS);
+            state.resets.retain(|t| now - *t < window);
+            state.resets.push(now);
+            let outcome = if state.resets.len() >= CONFLICT_THRESHOLD {
+                state.backoff_until = Some(now + Duration::seconds(CONFLICT_BACKOFF_SECONDS));
+                state.resets.clear();
+                state.applied = None;
+                DisplayOutcome::Conflict
+            } else {
+                match self.backend.set_ramp(id, &applied) {
+                    Ok(()) => DisplayOutcome::Reapplied,
+                    Err(error) => DisplayOutcome::Failed { error },
+                }
+            };
+            report.insert(id.clone(), outcome);
+        }
+        report
     }
 
-    /// Restores every display's original ramp.
+    /// Restores the original ramp of every display we changed.
     pub fn restore(&mut self) -> Vec<BackendError> {
         let mut errors = Vec::new();
         for (id, state) in self.displays.iter_mut() {
-            if let Err(e) = self.backend.set_ramp(id, &state.original) {
-                errors.push(e);
+            if state.applied.take().is_some() {
+                if let Err(e) = self.backend.set_ramp(id, &state.original) {
+                    errors.push(e);
+                }
             }
-            state.applied = None;
         }
         errors
     }
 
     /// Forgets learned range limits (after the user expands the range).
-    pub fn reset_limits(&mut self) {}
+    pub fn reset_limits(&mut self) {
+        for state in self.displays.values_mut() {
+            state.max_ok = None;
+            state.min_bad = None;
+            state.applied = None;
+        }
+    }
 
     /// Display metadata, for the UI.
     pub fn infos(&self) -> Vec<DisplayInfo> {
@@ -161,10 +249,109 @@ impl Applier {
     }
 }
 
+impl Drop for Applier {
+    fn drop(&mut self) {
+        self.restore();
+    }
+}
+
+/// Writes `target`, or the strongest blend toward it the OS accepts.
+fn write_within_limits(
+    backend: &mut dyn GammaBackend,
+    id: &str,
+    state: &mut DisplayState,
+    target: GammaRamp,
+) -> DisplayOutcome {
+    let full = target.deviation_from(&state.original);
+    let known_bad = state.min_bad.is_some_and(|bad| full >= bad);
+    if !known_bad {
+        match backend.set_ramp(id, &target) {
+            Ok(()) => {
+                state.accept(full);
+                state.applied = Some(target);
+                return DisplayOutcome::Applied;
+            }
+            Err(BackendError::Rejected) => state.reject(full),
+            Err(error) => return DisplayOutcome::Failed { error },
+        }
+    }
+
+    // Deviation scales linearly with blend strength, so the largest accepted
+    // deviation tells us which strength should work.
+    let mut try_strength = |s: f64, state: &mut DisplayState| -> Result<bool, BackendError> {
+        let ramp = state.original.mix(&target, s);
+        let d = ramp.deviation_from(&state.original);
+        match backend.set_ramp(id, &ramp) {
+            Ok(()) => {
+                state.accept(d);
+                state.applied = Some(ramp);
+                Ok(true)
+            }
+            Err(BackendError::Rejected) => {
+                state.reject(d);
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    };
+
+    if let Some(ok) = state.max_ok.filter(|ok| *ok > 0.0) {
+        let s = (ok / full).min(1.0);
+        match try_strength(s, state) {
+            Ok(true) => return DisplayOutcome::RangeLimited { strength: s },
+            Ok(false) => {}
+            Err(error) => return DisplayOutcome::Failed { error },
+        }
+    }
+
+    let mut lo = 0.0;
+    let mut hi = state.min_bad.map_or(1.0, |bad| (bad / full).min(1.0));
+    let mut best = None;
+    for _ in 0..SEARCH_ITERATIONS {
+        let mid = (lo + hi) / 2.0;
+        match try_strength(mid, state) {
+            Ok(true) => {
+                best = Some(mid);
+                lo = mid;
+            }
+            Ok(false) => hi = mid,
+            Err(error) => return DisplayOutcome::Failed { error },
+        }
+    }
+    match best {
+        Some(strength) => {
+            // The last write may have been a rejected probe; make sure the
+            // best accepted ramp is what is on screen.
+            let ramp = state.original.mix(&target, strength);
+            if state.applied.as_ref() != Some(&ramp) && backend.set_ramp(id, &ramp).is_ok() {
+                state.applied = Some(ramp);
+            }
+            DisplayOutcome::RangeLimited { strength }
+        }
+        None => DisplayOutcome::Failed {
+            error: BackendError::Rejected,
+        },
+    }
+}
+
 /// Resets every display to a linear ramp and restores system colour
 /// settings; used by `sundown --reset` after a crash.
-pub fn reset_all(_backend: &mut dyn GammaBackend) -> Vec<BackendError> {
-    Vec::new()
+pub fn reset_all(backend: &mut dyn GammaBackend) -> Vec<BackendError> {
+    let mut errors = Vec::new();
+    match backend.displays() {
+        Ok(displays) => {
+            for d in displays {
+                if let Err(e) = backend.set_ramp(&d.id, &GammaRamp::identity(d.ramp_size)) {
+                    errors.push(e);
+                }
+            }
+        }
+        Err(e) => errors.push(e),
+    }
+    if let Err(e) = backend.restore_system() {
+        errors.push(e);
+    }
+    errors
 }
 
 /// In-memory backend for tests, benchmarks and headless runs.

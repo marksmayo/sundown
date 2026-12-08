@@ -114,6 +114,13 @@ impl FileStore {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    fn sibling(&self, extension: &str) -> PathBuf {
+        let mut name = self.path.file_name().unwrap_or_default().to_os_string();
+        name.push(".");
+        name.push(extension);
+        self.path.with_file_name(name)
+    }
 }
 
 impl SettingsStore for FileStore {
@@ -125,14 +132,29 @@ impl SettingsStore for FileStore {
             }
             Err(e) => return Err(e.into()),
         };
-        Ok((serde_json::from_str(&text)?, LoadOutcome::Loaded))
+        match serde_json::from_str(&text) {
+            Ok(settings) => Ok((settings, LoadOutcome::Loaded)),
+            Err(_) => {
+                // Keep the damaged file for the user; never overwrite it.
+                let backup = self.sibling("bak");
+                fs::rename(&self.path, &backup)?;
+                Ok((Settings::default(), LoadOutcome::Recovered { backup }))
+            }
+        }
     }
 
     fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir)?;
         }
-        fs::write(&self.path, serde_json::to_string_pretty(settings)?)?;
+        // Write to a temporary file and rename over the original, so a crash
+        // or power loss mid-write never leaves a truncated settings file.
+        let tmp = self.sibling("tmp");
+        fs::write(&tmp, serde_json::to_string_pretty(settings)?)?;
+        if let Err(e) = fs::rename(&tmp, &self.path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
         Ok(())
     }
 }
