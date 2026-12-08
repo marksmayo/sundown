@@ -39,8 +39,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$TAG" --draft --verify-tag --title "Sundown $TAG" --notes-file .github/release-notes.md
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1)
+          # Re-running for an existing release (workflow_dispatch) reuses it.
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --draft --verify-tag --title "Sundown $TAG" --notes-file .github/release-notes.md
+          fi
+          id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          if [ -z "$id" ]; then
+            echo "::error::Could not find the release for $TAG"
+            exit 1
+          fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
   build:
