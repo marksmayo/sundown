@@ -86,7 +86,7 @@ jobs:
 
       # Builds the installers and attaches them to the draft release:
       # Windows .msi + setup .exe, macOS .dmg, Linux .AppImage/.deb/.rpm.
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:

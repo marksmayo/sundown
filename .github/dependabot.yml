@@ -19,6 +19,9 @@ updates:
       # refuses mismatches); bump it by hand together with the crate.
       - dependency-name: "@tauri-apps/api"
         update-types: ["version-update:semver-minor"]
+      # Types follow the Node major used in CI (24).
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
       # svelte-check does not support TypeScript 7 yet.
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
