@@ -53,74 +53,72 @@ pub enum PlanSlot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum Preset {
-    /// Warm at sunset, warmer still before bed.
+    /// Warm at sunset, with candlelight before bed.
     #[default]
     Recommended,
-    /// One warm colour from sunset until morning.
-    Classic,
-    /// Gentler evenings for places where winter sunsets come early.
-    FarFromTheSun,
+    /// Mild warming that keeps colours trustworthy for focused work.
+    StudioFocus,
+    /// One warm sunset colour from dusk to dawn.
+    GoldenSunset,
     /// Very warm, candle-like evenings.
-    CavePainting,
-    /// Mild warming that keeps you working late.
-    WorkingLate,
-    /// Reduced blue all day, for eyestrain.
-    ReduceEyestrain,
+    Candlelight,
     /// The user's own plan.
     Custom,
 }
 
 impl Preset {
-    /// All presets in menu order.
-    pub const ALL: [Preset; 7] = [
+    /// Presets shown as tiles, in order.
+    pub const BUILT_IN: [Preset; 4] = [
         Preset::Recommended,
-        Preset::Classic,
-        Preset::FarFromTheSun,
-        Preset::CavePainting,
-        Preset::WorkingLate,
-        Preset::ReduceEyestrain,
-        Preset::Custom,
+        Preset::StudioFocus,
+        Preset::GoldenSunset,
+        Preset::Candlelight,
     ];
 
     /// The preset's plan; `Custom` returns `None` (use the stored plan).
     pub fn plan(self) -> Option<ColorPlan> {
         match self {
             Preset::Recommended => Some(ColorPlan::new(6500, 3400, 2300)),
-            Preset::Classic => Some(ColorPlan::new(6500, 3400, 3400)),
-            Preset::FarFromTheSun => Some(ColorPlan::new(6500, 4200, 2700)),
-            Preset::CavePainting => Some(ColorPlan::new(6500, 1900, 1200)),
-            Preset::WorkingLate => Some(ColorPlan::new(6500, 4500, 3600)),
-            Preset::ReduceEyestrain => Some(ColorPlan::new(5000, 3400, 2700)),
+            Preset::StudioFocus => Some(ColorPlan::new(6500, 5500, 5500)),
+            Preset::GoldenSunset => Some(ColorPlan::new(6500, 3400, 3400)),
+            Preset::Candlelight => Some(ColorPlan::new(6500, 1900, 1900)),
             Preset::Custom => None,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Preset::Recommended => "Recommended Colors",
-            Preset::Classic => "Classic",
-            Preset::FarFromTheSun => "Far from the Sun",
-            Preset::CavePainting => "Cave Painting",
-            Preset::WorkingLate => "Working Late",
-            Preset::ReduceEyestrain => "Reduce Eyestrain",
-            Preset::Custom => "Custom Colors",
+            Preset::Recommended => "Recommended",
+            Preset::StudioFocus => "Studio Focus",
+            Preset::GoldenSunset => "Golden Sunset",
+            Preset::Candlelight => "Candlelight",
+            Preset::Custom => "Custom",
         }
     }
 
-    /// A short description for the menu.
+    /// A short description for tooltips.
     pub fn tagline(self) -> &'static str {
         match self {
             Preset::Recommended => "Warm at sunset, with a candle before bed",
-            Preset::Classic => "One warm colour from sunset to sunrise",
-            Preset::FarFromTheSun => "Gentle evenings for long winter nights",
-            Preset::CavePainting => "Firelight evenings, ember-dark nights",
-            Preset::WorkingLate => "Mild warmth that keeps you going",
-            Preset::ReduceEyestrain => "Less blue all day long",
+            Preset::StudioFocus => "Gentle warmth that keeps colours true",
+            Preset::GoldenSunset => "One golden colour from dusk to dawn",
+            Preset::Candlelight => "Firelight evenings for deep wind-down",
             Preset::Custom => "Your own colours",
         }
     }
 }
 
+impl ColorPlan {
+    /// Tile summary: `6500K → 3400K` when the day changes, else the evening
+    /// colour alone.
+    pub fn summary(&self, preset: Preset) -> String {
+        if preset == Preset::Recommended || preset == Preset::Custom {
+            format!("{} → {}", self.day, self.sunset)
+        } else {
+            self.sunset.to_string()
+        }
+    }
+}
 /// Named colour temperatures offered as quick picks.
 pub const KELVIN_PRESETS: [(&str, u32); 8] = [
     ("Ember", 1200),
@@ -137,9 +135,31 @@ pub const KELVIN_PRESETS: [(&str, u32); 8] = [
 mod tests {
     use super::*;
 
+    const ALL: [Preset; 5] = [
+        Preset::Recommended,
+        Preset::StudioFocus,
+        Preset::GoldenSunset,
+        Preset::Candlelight,
+        Preset::Custom,
+    ];
+
+    #[test]
+    fn summaries_match_tiles() {
+        let s = |p: Preset| p.plan().unwrap().summary(p);
+        assert_eq!(s(Preset::Recommended), "6500K → 3400K");
+        assert_eq!(s(Preset::StudioFocus), "5500K");
+        assert_eq!(s(Preset::GoldenSunset), "3400K");
+        assert_eq!(s(Preset::Candlelight), "1900K");
+        assert_eq!(
+            ColorPlan::new(6000, 3000, 2000).summary(Preset::Custom),
+            "6000K → 3000K"
+        );
+        assert_eq!(Preset::BUILT_IN.len(), 4);
+    }
+
     #[test]
     fn every_preset_has_label_and_tagline() {
-        for p in Preset::ALL {
+        for p in ALL {
             assert!(!p.label().is_empty());
             assert!(!p.tagline().is_empty());
         }
@@ -147,7 +167,7 @@ mod tests {
 
     #[test]
     fn built_in_plans_warm_through_the_evening() {
-        for p in Preset::ALL {
+        for p in ALL {
             if let Some(plan) = p.plan() {
                 assert!(plan.day >= plan.sunset, "{p:?}");
                 assert!(plan.sunset >= plan.bedtime, "{p:?}");
@@ -174,6 +194,9 @@ mod tests {
 
     #[test]
     fn serde_names_are_camel_case() {
-        assert_eq!(serde_json::to_string(&Preset::FarFromTheSun).unwrap(), "\"farFromTheSun\"");
+        assert_eq!(
+            serde_json::to_string(&Preset::StudioFocus).unwrap(),
+            "\"studioFocus\""
+        );
     }
 }

@@ -77,6 +77,19 @@ impl fmt::Display for Kelvin {
     }
 }
 
+/// A friendly name for a colour temperature, e.g. "Crisp Daylight".
+pub fn describe(kelvin: u32) -> &'static str {
+    match kelvin {
+        6000.. => "Crisp Daylight",
+        5000..=5999 => "Sunlight",
+        4000..=4999 => "Soft White",
+        3000..=3999 => "Sunset",
+        2400..=2999 => "Incandescent",
+        1700..=2399 => "Candle",
+        _ => "Ember",
+    }
+}
+
 /// Converts kelvin to mireds (micro reciprocal degrees).
 pub fn to_mired(kelvin: f64) -> f64 {
     1.0e6 / kelvin
@@ -305,13 +318,38 @@ mod tests {
         assert!(close(lerp_mired(6500.0, 3400.0, 0.0), 6500.0, 1e-9));
         assert!(close(lerp_mired(6500.0, 3400.0, 1.0), 3400.0, 1e-9));
         let mid = lerp_mired(6500.0, 3400.0, 0.5);
-        assert!(mid < (6500.0 + 3400.0) / 2.0, "mired midpoint is warmer than kelvin midpoint");
-        assert!(close(lerp_mired(6500.0, 3400.0, 7.0), 3400.0, 1e-9), "t clamps");
+        assert!(
+            mid < (6500.0 + 3400.0) / 2.0,
+            "mired midpoint is warmer than kelvin midpoint"
+        );
+        assert!(
+            close(lerp_mired(6500.0, 3400.0, 7.0), 3400.0, 1e-9),
+            "t clamps"
+        );
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(describe(6500), "Crisp Daylight");
+        assert_eq!(describe(5500), "Sunlight");
+        assert_eq!(describe(4200), "Soft White");
+        assert_eq!(describe(3400), "Sunset");
+        assert_eq!(describe(2700), "Incandescent");
+        assert_eq!(describe(1900), "Candle");
+        assert_eq!(describe(1200), "Ember");
     }
 
     #[test]
     fn rgb_hex() {
         assert_eq!(Rgb::WHITE.to_hex(), "#ffffff");
-        assert_eq!(Rgb { r: 1.0, g: 0.5, b: -1.0 }.to_hex(), "#ff8000");
+        assert_eq!(
+            Rgb {
+                r: 1.0,
+                g: 0.5,
+                b: -1.0
+            }
+            .to_hex(),
+            "#ff8000"
+        );
     }
 }

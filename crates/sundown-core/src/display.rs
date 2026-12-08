@@ -1,6 +1,6 @@
 //! Writing looks to displays through a platform `GammaBackend`.
 
-use crate::ramp::{build_ramp, GammaRamp, Look};
+use crate::ramp::{GammaRamp, Look, build_ramp};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -55,12 +55,16 @@ pub enum DisplayOutcome {
     Applied,
     Unchanged,
     /// Only part of the requested change was accepted.
-    RangeLimited { strength: f64 },
+    RangeLimited {
+        strength: f64,
+    },
     /// Another program reset the ramp; it was re-applied.
     Reapplied,
     /// Another program keeps changing colours; backing off.
     Conflict,
-    Failed { error: BackendError },
+    Failed {
+        error: BackendError,
+    },
 }
 
 /// Outcomes per display id.
@@ -158,7 +162,8 @@ impl Applier {
     /// Displays whose ramp cannot be read are skipped until the next refresh.
     pub fn refresh_displays(&mut self) -> Result<(), BackendError> {
         let infos = self.backend.displays()?;
-        self.displays.retain(|id, _| infos.iter().any(|i| &i.id == id));
+        self.displays
+            .retain(|id, _| infos.iter().any(|i| &i.id == id));
         for info in infos {
             if self.displays.contains_key(&info.id) {
                 continue;
@@ -179,7 +184,10 @@ impl Applier {
                 DisplayOutcome::Conflict
             } else {
                 state.backoff_until = None;
-                match state.applied_look.filter(|(l, _)| l == look && state.applied.is_some()) {
+                match state
+                    .applied_look
+                    .filter(|(l, _)| l == look && state.applied.is_some())
+                {
                     Some((_, Some(strength))) => DisplayOutcome::RangeLimited { strength },
                     Some((_, None)) => DisplayOutcome::Unchanged,
                     None => {
@@ -190,8 +198,12 @@ impl Applier {
                             write_within_limits(self.backend.as_mut(), id, state, target)
                         };
                         state.applied_look = match outcome {
-                            DisplayOutcome::Applied | DisplayOutcome::Unchanged => Some((*look, None)),
-                            DisplayOutcome::RangeLimited { strength } => Some((*look, Some(strength))),
+                            DisplayOutcome::Applied | DisplayOutcome::Unchanged => {
+                                Some((*look, None))
+                            }
+                            DisplayOutcome::RangeLimited { strength } => {
+                                Some((*look, Some(strength)))
+                            }
                             _ => None,
                         };
                         outcome
@@ -247,10 +259,10 @@ impl Applier {
         let mut errors = Vec::new();
         for (id, state) in self.displays.iter_mut() {
             state.applied = None;
-            if std::mem::take(&mut state.touched) {
-                if let Err(e) = self.backend.set_ramp(id, &state.original) {
-                    errors.push(e);
-                }
+            if std::mem::take(&mut state.touched)
+                && let Err(e) = self.backend.set_ramp(id, &state.original)
+            {
+                errors.push(e);
             }
         }
         errors
@@ -440,13 +452,22 @@ pub mod mock {
         /// Current ramp of a display.
         pub fn ramp(&self, id: &str) -> GammaRamp {
             let hw = self.hw.lock().unwrap();
-            hw.displays.iter().find(|d| d.info.id == id).unwrap().ramp.clone()
+            hw.displays
+                .iter()
+                .find(|d| d.info.id == id)
+                .unwrap()
+                .ramp
+                .clone()
         }
 
         /// Simulates another program writing a ramp.
         pub fn tamper(&self, id: &str, ramp: GammaRamp) {
             let mut hw = self.hw.lock().unwrap();
-            hw.displays.iter_mut().find(|d| d.info.id == id).unwrap().ramp = ramp;
+            hw.displays
+                .iter_mut()
+                .find(|d| d.info.id == id)
+                .unwrap()
+                .ramp = ramp;
         }
 
         pub fn writes(&self) -> usize {
@@ -456,7 +477,14 @@ pub mod mock {
 
     impl GammaBackend for MockBackend {
         fn displays(&mut self) -> Result<Vec<DisplayInfo>, BackendError> {
-            Ok(self.hw.lock().unwrap().displays.iter().map(|d| d.info.clone()).collect())
+            Ok(self
+                .hw
+                .lock()
+                .unwrap()
+                .displays
+                .iter()
+                .map(|d| d.info.clone())
+                .collect())
         }
 
         fn get_ramp(&mut self, id: &str) -> Result<GammaRamp, BackendError> {
@@ -486,10 +514,10 @@ pub mod mock {
             if ramp.size() != display.info.ramp_size {
                 return Err(BackendError::Os("wrong ramp size".into()));
             }
-            if let Some(max) = display.max_deviation {
-                if ramp.deviation_from(&GammaRamp::identity(ramp.size())) > max {
-                    return Err(BackendError::Rejected);
-                }
+            if let Some(max) = display.max_deviation
+                && ramp.deviation_from(&GammaRamp::identity(ramp.size())) > max
+            {
+                return Err(BackendError::Rejected);
             }
             display.ramp = ramp.clone();
             hw.writes += 1;
@@ -514,7 +542,12 @@ pub mod contract_tests {
         for d in &displays {
             let ramp = backend.get_ramp(&d.id).map_err(|e| e.to_string())?;
             if ramp.size() != d.ramp_size {
-                return Err(format!("{}: ramp size {} != {}", d.id, ramp.size(), d.ramp_size));
+                return Err(format!(
+                    "{}: ramp size {} != {}",
+                    d.id,
+                    ramp.size(),
+                    d.ramp_size
+                ));
             }
             backend.set_ramp(&d.id, &ramp).map_err(|e| e.to_string())?;
             let back = backend.get_ramp(&d.id).map_err(|e| e.to_string())?;
@@ -562,7 +595,11 @@ mod tests {
         struct Liar;
         impl GammaBackend for Liar {
             fn displays(&mut self) -> Result<Vec<DisplayInfo>, BackendError> {
-                Ok(vec![DisplayInfo { id: "x".into(), name: "x".into(), ramp_size: 4 }])
+                Ok(vec![DisplayInfo {
+                    id: "x".into(),
+                    name: "x".into(),
+                    ramp_size: 4,
+                }])
             }
             fn get_ramp(&mut self, _: &str) -> Result<GammaRamp, BackendError> {
                 Ok(GammaRamp::identity(8))
@@ -571,7 +608,11 @@ mod tests {
                 Ok(())
             }
         }
-        assert!(contract_tests::verify(&mut Liar).unwrap_err().contains("ramp size"));
+        assert!(
+            contract_tests::verify(&mut Liar)
+                .unwrap_err()
+                .contains("ramp size")
+        );
         assert_eq!(Liar.restore_system(), Ok(()));
     }
 
@@ -599,8 +640,16 @@ mod tests {
     #[test]
     fn backend_errors_display() {
         assert!(BackendError::Rejected.to_string().contains("rejected"));
-        assert!(BackendError::Unsupported("wayland".into()).to_string().contains("wayland"));
-        assert!(BackendError::DisplayGone("a".into()).to_string().contains("a"));
+        assert!(
+            BackendError::Unsupported("wayland".into())
+                .to_string()
+                .contains("wayland")
+        );
+        assert!(
+            BackendError::DisplayGone("a".into())
+                .to_string()
+                .contains("a")
+        );
         assert!(BackendError::Os("x".into()).to_string().contains("x"));
     }
 

@@ -2,15 +2,15 @@
 //! they run on Linux, macOS and Windows and are uploaded to CodSpeed.
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion};
+use criterion::{BatchSize, Criterion, black_box, criterion_group, criterion_main};
 use sundown_core::circadian;
 use sundown_core::color::whitepoint;
-use sundown_core::display::mock::{FakeDisplay, MockBackend};
 use sundown_core::display::Applier;
+use sundown_core::display::mock::{FakeDisplay, MockBackend};
 use sundown_core::engine::{Engine, Services};
 use sundown_core::geo::Coordinates;
 use sundown_core::preset::ColorPlan;
-use sundown_core::ramp::{build_ramp, ColorEffect, GammaRamp, Look};
+use sundown_core::ramp::{ColorEffect, GammaRamp, Look, build_ramp};
 use sundown_core::schedule::{self, ScheduleConfig};
 use sundown_core::settings::Settings;
 use sundown_core::solar::{self, SunTimes};
@@ -50,6 +50,8 @@ fn engine(clock: ManualClock) -> Engine {
             zone: Box::new(Zone(chrono::FixedOffset::west_opt(7 * 3600).unwrap())),
             foreground: Box::new(NoForeground),
             theme: Box::new(NoTheme),
+            activity: Box::new(sundown_core::system::NoActivity),
+            cursor: Box::new(sundown_core::system::NoCursor),
         },
         la(),
     )
@@ -66,13 +68,21 @@ fn ramps(c: &mut Criterion) {
     let base256 = GammaRamp::identity(256);
     let base1024 = GammaRamp::identity(1024);
     let look = Look::new(2700.0, 0.9, ColorEffect::None);
-    c.bench_function("build_ramp_256", |b| b.iter(|| build_ramp(black_box(&base256), &look)));
-    c.bench_function("build_ramp_1024", |b| b.iter(|| build_ramp(black_box(&base1024), &look)));
+    c.bench_function("build_ramp_256", |b| {
+        b.iter(|| build_ramp(black_box(&base256), &look))
+    });
+    c.bench_function("build_ramp_1024", |b| {
+        b.iter(|| build_ramp(black_box(&base1024), &look))
+    });
 }
 
 fn sun(c: &mut Criterion) {
-    c.bench_function("solar_elevation", |b| b.iter(|| solar::elevation(black_box(evening()), la())));
-    c.bench_function("sun_times_around", |b| b.iter(|| SunTimes::around(black_box(evening()), la())));
+    c.bench_function("solar_elevation", |b| {
+        b.iter(|| solar::elevation(black_box(evening()), la()))
+    });
+    c.bench_function("sun_times_around", |b| {
+        b.iter(|| SunTimes::around(black_box(evening()), la()))
+    });
 }
 
 fn scheduling(c: &mut Criterion) {

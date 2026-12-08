@@ -9,9 +9,11 @@ use sundown_core::engine::{Engine, Services};
 use sundown_core::geo::Coordinates;
 use sundown_core::preset::{PlanSlot, Preset};
 use sundown_core::ramp::{ColorEffect, GammaRamp};
+use sundown_core::routines::{Anchor, Routines};
 use sundown_core::schedule::Period;
 use sundown_core::settings::Settings;
 use sundown_core::status::Warning;
+use sundown_core::system::{ManualActivity, RecordingCursor};
 use sundown_core::system::{ManualForeground, RecordingTheme};
 use sundown_core::time::{ManualClock, WallTime, Zone};
 use sundown_core::transition::TransitionSpeed;
@@ -22,7 +24,9 @@ fn la() -> Coordinates {
 }
 
 fn local(d: u32, h: u32, m: u32) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 1, d, 0, 0, 0).unwrap() + Duration::hours(i64::from(h) + 8) + Duration::minutes(i64::from(m))
+    Utc.with_ymd_and_hms(2026, 1, d, 0, 0, 0).unwrap()
+        + Duration::hours(i64::from(h) + 8)
+        + Duration::minutes(i64::from(m))
 }
 
 struct Rig {
@@ -41,6 +45,11 @@ fn rig(now: DateTime<Utc>, settings: Settings) -> Rig {
     let engine = Engine::new(
         Settings {
             location: Some(la()),
+            routines: if settings.routines == Routines::default() {
+                Routines::none()
+            } else {
+                settings.routines.clone()
+            },
             ..settings
         },
         Services {
@@ -49,6 +58,8 @@ fn rig(now: DateTime<Utc>, settings: Settings) -> Rig {
             zone: Box::new(Zone(chrono::FixedOffset::west_opt(8 * 3600).unwrap())),
             foreground: Box::new(fg.clone()),
             theme: Box::new(theme.clone()),
+            activity: Box::new(sundown_core::system::NoActivity),
+            cursor: Box::new(sundown_core::system::NoCursor),
         },
         la(),
     );
@@ -88,7 +99,11 @@ fn evening_warms_gradually_then_bedtime() {
     let s = r.engine.tick(); // > 5 min jump → snap
     assert_eq!(s.period, Period::Bedtime);
     assert_eq!(s.kelvin, 2300);
-    assert!(s.headline.starts_with("It's bedtime. You wake in 8 hours"), "{}", s.headline);
+    assert!(
+        s.headline.starts_with("It's bedtime. You wake in 8 hours"),
+        "{}",
+        s.headline
+    );
     assert!(s.tooltip().contains("Wake in"));
     assert!(r.backend.ramp("main").blue[255] < 20000);
 }
@@ -96,7 +111,7 @@ fn evening_warms_gradually_then_bedtime() {
 #[test]
 fn slow_transition_follows_speed_setting() {
     let settings = Settings {
-        transition_speed: TransitionSpeed::Slow,
+        transition_speed: TransitionSpeed::SLOW,
         ..Settings::default()
     };
     let mut r = rig(local(2, 12, 0), settings);
@@ -112,7 +127,8 @@ fn slow_transition_follows_speed_setting() {
 #[test]
 fn slider_edits_current_slot_and_becomes_custom() {
     let mut r = rig(local(2, 19, 0), Settings::default());
-    r.engine.set_slot_kelvin(PlanSlot::Sunset, Kelvin::new(2900));
+    r.engine
+        .set_slot_kelvin(PlanSlot::Sunset, Kelvin::new(2900));
     let s = r.engine.tick();
     assert_eq!(s.preset, Preset::Custom);
     assert_eq!(s.plan.sunset.get(), 2900);
@@ -193,7 +209,14 @@ fn fullscreen_apps_disable_when_enabled() {
     assert_eq!(s.headline, "Disabled for fullscreen game.");
     assert_eq!(r.engine.foreground_app().unwrap().name, "game");
     r.engine.toggle_app("game.exe");
-    assert_eq!(r.engine.settings().disabled_apps, vec!["game".to_string()]);
+    assert_eq!(
+        r.engine.settings().disabled_apps,
+        vec!["game.exe".to_string()]
+    );
+    r.engine.toggle_app("Game");
+    assert!(r.engine.settings().disabled_apps.is_empty());
+    r.engine.toggle_app("  ");
+    assert!(r.engine.settings().disabled_apps.is_empty());
 }
 
 #[test]
@@ -225,7 +248,8 @@ fn forecast_covers_a_day() {
 fn wake_time_changes_bedtime() {
     let mut r = rig(local(2, 22, 30), Settings::default());
     assert_eq!(r.engine.tick().period, Period::Bedtime);
-    r.engine.update_settings(|s| s.wake_time = WallTime::new(9, 0));
+    r.engine
+        .update_settings(|s| s.wake_time = WallTime::new(9, 0));
     assert_eq!(r.engine.tick().period, Period::Night);
 }
 
@@ -246,7 +270,11 @@ fn warnings_are_collected() {
     r.backend.hw.lock().unwrap().displays[0].fail = Some(BackendError::Rejected);
     let s = r.engine.tick();
     assert!(s.warnings.contains(&Warning::SettingsRecovered));
-    assert!(s.warnings.iter().any(|w| matches!(w, Warning::DisplayFailed { .. })));
+    assert!(
+        s.warnings
+            .iter()
+            .any(|w| matches!(w, Warning::DisplayFailed { .. }))
+    );
 }
 
 #[test]
@@ -272,12 +300,18 @@ fn no_displays_and_enumeration_errors_are_reported() {
             zone: Box::new(Zone(Utc)),
             foreground: Box::new(sundown_core::system::NoForeground),
             theme: Box::new(sundown_core::system::NoTheme),
+            activity: Box::new(sundown_core::system::NoActivity),
+            cursor: Box::new(sundown_core::system::NoCursor),
         },
         la(),
     );
     let s = e.tick();
     assert!(s.warnings.contains(&Warning::NoDisplays));
-    assert!(s.warnings.iter().any(|w| matches!(w, Warning::DisplayFailed { .. })));
+    assert!(
+        s.warnings
+            .iter()
+            .any(|w| matches!(w, Warning::DisplayFailed { .. }))
+    );
     assert!(s.location_is_estimate);
 }
 
@@ -304,8 +338,187 @@ fn sun_times_are_cached_but_refreshed() {
     assert_ne!(a.next_sunset, c.next_sunset);
 }
 
+fn routines_rig(now: DateTime<Utc>) -> Rig {
+    let mut r = rig(now, Settings::default());
+    r.engine
+        .update_settings(|s| s.routines = Routines::default());
+    r
+}
+
 #[test]
-fn speed_ordering_helper() {
-    assert_eq!(TransitionSpeed::Fast.min_with(TransitionSpeed::VeryFast), TransitionSpeed::VeryFast);
-    assert_eq!(TransitionSpeed::Fast.min_with(TransitionSpeed::Slow), TransitionSpeed::Fast);
+fn routines_override_the_preset() {
+    let mut r = routines_rig(local(2, 23, 0));
+    let s = r.engine.tick();
+    assert_eq!(s.kelvin, 1900);
+    assert_eq!(s.routine.as_deref(), Some("Deep Night Candlelight"));
+    assert_eq!(s.kelvin_name, "Candle");
+    // The slider edits the routine while it runs.
+    r.engine.set_current_kelvin(Kelvin::new(2100));
+    assert_eq!(r.engine.settings().routines.items[2].to.get(), 2100);
+    r.engine.nudge_kelvin(1);
+    assert_eq!(r.engine.settings().routines.items[2].to.get(), 2200);
+    assert_eq!(r.engine.tick().kelvin, 2200);
+    // Outside routines the slider edits the plan.
+    r.clock.set(local(2, 12, 0));
+    r.engine.set_current_kelvin(Kelvin::new(6000));
+    assert_eq!(r.engine.settings().custom_plan.day.get(), 6000);
+    assert_eq!(r.engine.tick().routine, None);
+}
+
+#[test]
+fn routine_days_are_respected_through_engine() {
+    let mut r = routines_rig(local(2, 23, 0)); // Friday
+    r.engine.update_settings(|s| s.routines.days[4] = false);
+    assert_eq!(r.engine.tick().kelvin, 2300);
+    r.engine.update_settings(|s| {
+        s.routines.days[4] = true;
+        s.routines.items[1].start = Anchor::Sunset { offset_minutes: 30 };
+    });
+    assert_eq!(r.engine.tick().kelvin, 1900);
+}
+
+#[test]
+fn chart_preview_shows_another_hour_then_reverts() {
+    let mut r = rig(local(2, 12, 0), Settings::default());
+    r.engine.tick();
+    r.engine.preview(Some(local(2, 23, 0)));
+    let s = r.engine.tick();
+    assert_eq!(s.kelvin, 2300);
+    assert_eq!(s.preview, Some(local(2, 23, 0)));
+    r.clock.advance(Duration::seconds(16));
+    let s = r.engine.tick();
+    assert_eq!(s.preview, None, "previews expire");
+    r.engine.preview(Some(local(2, 23, 0)));
+    r.engine.tick();
+    r.engine.preview(None);
+    r.clock.advance(Duration::seconds(1));
+    assert!(
+        r.engine.tick().kelvin < 6500,
+        "fades back rather than jumping"
+    );
+}
+
+#[test]
+fn preview_while_paused_still_shows_colour() {
+    let mut r = rig(local(2, 12, 0), Settings::default());
+    r.engine.pause_for(Duration::hours(1));
+    assert!(r.engine.is_paused());
+    r.engine.preview(Some(local(2, 23, 0)));
+    let s = r.engine.tick();
+    assert_eq!(s.kelvin, 2300);
+    assert_eq!(s.period_label, "Paused");
+}
+
+#[test]
+fn today_forecast_starts_at_local_midnight() {
+    let r = rig(local(2, 15, 0), Settings::default());
+    let f = r.engine.forecast_today(60);
+    assert_eq!(f.len(), 25);
+    assert_eq!(f[0].at, local(2, 0, 0));
+    let s = rig(local(2, 15, 0), Settings::default())
+        .engine
+        .forecast_from(local(2, 0, 0), 1, 30);
+    assert_eq!(s.len(), 3);
+}
+
+#[test]
+fn status_names_things() {
+    let mut r = rig(local(2, 12, 0), Settings::default());
+    let s = r.engine.tick();
+    assert_eq!(s.period_label, "Daylight");
+    assert_eq!(s.kelvin_name, "Crisp Daylight");
+    assert_eq!(s.transition_label, "Smooth (60s)");
+    assert_eq!(s.transition_style, "Smooth glide");
+    assert_eq!(s.location_name.as_deref(), Some("Los Angeles, CA"));
+    let (rise, set) = (s.today_sunrise.unwrap(), s.today_sunset.unwrap());
+    assert!(rise < s.now && s.now < set);
+    r.engine
+        .update_settings(|s| s.location_name = Some("Home".into()));
+    assert_eq!(r.engine.tick().location_name.as_deref(), Some("Home"));
+}
+
+#[test]
+fn location_change_refreshes_sun_cache() {
+    let mut r = rig(local(2, 12, 0), Settings::default());
+    let before = r.engine.tick().today_sunset;
+    r.engine
+        .update_settings(|s| s.location = Some(Coordinates::new(51.5, -0.1).unwrap()));
+    assert_ne!(r.engine.tick().today_sunset, before);
+}
+
+fn rig_with(
+    now: DateTime<Utc>,
+    activity: ManualActivity,
+    cursor: RecordingCursor,
+) -> (Engine, ManualClock) {
+    let clock = ManualClock::new(now);
+    let engine = Engine::new(
+        Settings {
+            location: Some(la()),
+            routines: Routines::none(),
+            ..Settings::default()
+        },
+        Services {
+            backend: Box::new(MockBackend::with_displays(vec![FakeDisplay::new(
+                "main", 256,
+            )])),
+            clock: Box::new(clock.clone()),
+            zone: Box::new(Zone(chrono::FixedOffset::west_opt(8 * 3600).unwrap())),
+            foreground: Box::new(ManualForeground::default()),
+            theme: Box::new(RecordingTheme::default()),
+            activity: Box::new(activity),
+            cursor: Box::new(cursor),
+        },
+        la(),
+    );
+    (engine, clock)
+}
+
+#[test]
+fn history_is_recorded_and_trended() {
+    let activity = ManualActivity::default();
+    let (mut e, clock) = rig_with(
+        local(2, 20, 0),
+        activity.clone(),
+        RecordingCursor::default(),
+    );
+    activity.set(Some(5));
+    e.tick();
+    assert!(e.take_history_dirty());
+    assert!(!e.take_history_dirty());
+    // Away all night: idle, then back in the morning.
+    activity.set(Some(10_000));
+    clock.set(local(2, 23, 0));
+    e.tick();
+    activity.set(Some(1));
+    clock.set(local(3, 7, 0));
+    e.tick();
+    let night = e
+        .history()
+        .night(chrono::NaiveDate::from_ymd_opt(2026, 1, 2).unwrap())
+        .unwrap();
+    assert_eq!(night.sleep_minutes(), Some(11 * 60));
+    let t = e.trends(7);
+    assert_eq!(t.nights.len(), 7);
+    assert_eq!(t.nights[6].sleep_minutes, Some(660));
+    e.set_history(Default::default());
+    assert!(e.history().nights.is_empty());
+    e.update_settings(|s| s.sleep_insights = false);
+    clock.advance(Duration::minutes(5));
+    e.tick();
+    assert!(e.history().nights.is_empty());
+}
+
+#[test]
+fn cursor_warmth_follows_setting_and_is_restored() {
+    let cursor = RecordingCursor::default();
+    let (mut e, _) = rig_with(local(2, 20, 0), ManualActivity::default(), cursor.clone());
+    e.tick();
+    assert!(cursor.calls().is_empty(), "untouched until enabled");
+    e.update_settings(|s| s.match_cursor_warmth = true);
+    e.tick();
+    e.tick();
+    assert_eq!(cursor.calls(), vec![true]);
+    e.shutdown();
+    assert_eq!(cursor.calls(), vec![true, false]);
 }

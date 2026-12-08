@@ -4,40 +4,90 @@ use crate::color::{from_mired, to_mired};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// How quickly colour changes are applied.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum TransitionSpeed {
-    /// About 2 seconds — best for gaming.
-    VeryFast,
-    /// About 20 seconds.
-    #[default]
-    Fast,
-    /// About an hour, like the natural sunset.
-    Slow,
+/// How long a full colour transition takes, in seconds (0 = instant,
+/// at most 30 minutes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(from = "u32", into = "u32")]
+pub struct TransitionSpeed(u32);
+
+impl TransitionSpeed {
+    pub const MAX_SECONDS: u32 = 1800;
+    /// Changes apply at once.
+    pub const INSTANT: TransitionSpeed = TransitionSpeed(0);
+    /// Two seconds — good for games.
+    pub const VERY_FAST: TransitionSpeed = TransitionSpeed(2);
+    /// Twenty seconds — used when disabling or resuming.
+    pub const FAST: TransitionSpeed = TransitionSpeed(20);
+    /// One minute — the default "smooth glide".
+    pub const SMOOTH: TransitionSpeed = TransitionSpeed(60);
+    /// Thirty minutes, like a natural sunset.
+    pub const SLOW: TransitionSpeed = TransitionSpeed(1800);
+
+    pub const fn new(seconds: u32) -> Self {
+        TransitionSpeed(if seconds > Self::MAX_SECONDS {
+            Self::MAX_SECONDS
+        } else {
+            seconds
+        })
+    }
+
+    pub fn seconds(self) -> u32 {
+        self.0
+    }
+
+    /// The faster of two speeds.
+    pub fn min_with(self, other: TransitionSpeed) -> TransitionSpeed {
+        self.min(other)
+    }
+
+    /// Label for the speed slider, e.g. "Smooth (60s)".
+    pub fn label(self) -> String {
+        match self.0 {
+            0 => "Instant".into(),
+            1..=19 => format!("Quick ({}s)", self.0),
+            20..=299 => format!("Smooth ({}s)", self.0),
+            s => format!("Slow ({}m)", s / 60),
+        }
+    }
+
+    /// Short style name shown on the presets card.
+    pub fn style(self) -> &'static str {
+        match self.0 {
+            0 => "Instant switch",
+            1..=19 => "Quick fade",
+            20..=299 => "Smooth glide",
+            _ => "Slow sunset",
+        }
+    }
+
+    fn mired_per_second(self) -> f64 {
+        REFERENCE_SPAN_MIRED / f64::from(self.0.max(1))
+    }
 }
 
+impl Default for TransitionSpeed {
+    fn default() -> Self {
+        Self::SMOOTH
+    }
+}
+
+impl From<u32> for TransitionSpeed {
+    fn from(s: u32) -> Self {
+        TransitionSpeed::new(s)
+    }
+}
+
+impl From<TransitionSpeed> for u32 {
+    fn from(s: TransitionSpeed) -> Self {
+        s.0
+    }
+}
 /// A gap between steps larger than this (sleep/resume, clock change) jumps
 /// straight to the target instead of crawling from a stale colour.
 pub const JUMP_SECONDS: i64 = 300;
 
 /// Typical full transition span (6500 K → 2700 K) in mireds.
 const REFERENCE_SPAN_MIRED: f64 = 1.0e6 / 2700.0 - 1.0e6 / 6500.0;
-
-impl TransitionSpeed {
-    /// Seconds to cross the reference span.
-    pub fn seconds(self) -> f64 {
-        match self {
-            TransitionSpeed::VeryFast => 2.0,
-            TransitionSpeed::Fast => 20.0,
-            TransitionSpeed::Slow => 3600.0,
-        }
-    }
-
-    fn mired_per_second(self) -> f64 {
-        REFERENCE_SPAN_MIRED / self.seconds()
-    }
-}
 
 /// Moves a value toward a target at a bounded rate, in mired space.
 #[derive(Clone, Debug, Default)]
@@ -68,7 +118,7 @@ impl Smoother {
         let (Some(current), Some(last)) = (self.current, self.last) else {
             return self.snap(target, now);
         };
-        if (now - last).num_seconds().abs() > JUMP_SECONDS {
+        if speed.0 == 0 || (now - last).num_seconds().abs() > JUMP_SECONDS {
             return self.snap(target, now);
         }
         let dt = (now - last).num_milliseconds().max(0) as f64 / 1000.0;
@@ -101,7 +151,7 @@ mod tests {
     fn first_step_snaps() {
         let mut s = Smoother::new();
         assert_eq!(s.current(), None);
-        assert_eq!(s.step(3400.0, t0(), TransitionSpeed::Slow), 3400.0);
+        assert_eq!(s.step(3400.0, t0(), TransitionSpeed::SLOW), 3400.0);
         assert!(s.settled(3400.0));
     }
 
@@ -109,26 +159,58 @@ mod tests {
     fn fast_transition_takes_about_twenty_seconds() {
         let mut s = Smoother::new();
         s.snap(6500.0, t0());
-        let mid = s.step(2700.0, t0() + Duration::seconds(10), TransitionSpeed::Fast);
+        let mid = s.step(2700.0, t0() + Duration::seconds(10), TransitionSpeed::FAST);
         assert!(mid < 6500.0 && mid > 2700.0, "{mid}");
         assert!(!s.settled(2700.0));
-        let end = s.step(2700.0, t0() + Duration::seconds(21), TransitionSpeed::Fast);
+        let end = s.step(2700.0, t0() + Duration::seconds(21), TransitionSpeed::FAST);
         assert!((end - 2700.0).abs() < 1e-6, "{end}");
         assert!(s.settled(2700.0));
     }
 
     #[test]
-    fn speeds_are_ordered() {
-        assert!(TransitionSpeed::VeryFast.seconds() < TransitionSpeed::Fast.seconds());
-        assert!(TransitionSpeed::Fast.seconds() < TransitionSpeed::Slow.seconds());
-        assert_eq!(TransitionSpeed::default(), TransitionSpeed::Fast);
+    fn speeds_are_ordered_and_labelled() {
+        assert!(TransitionSpeed::VERY_FAST < TransitionSpeed::FAST);
+        assert!(TransitionSpeed::FAST < TransitionSpeed::SLOW);
+        assert_eq!(TransitionSpeed::default(), TransitionSpeed::SMOOTH);
+        assert_eq!(TransitionSpeed::new(99_999), TransitionSpeed::SLOW);
+        assert_eq!(TransitionSpeed::INSTANT.label(), "Instant");
+        assert_eq!(TransitionSpeed::VERY_FAST.label(), "Quick (2s)");
+        assert_eq!(TransitionSpeed::SMOOTH.label(), "Smooth (60s)");
+        assert_eq!(TransitionSpeed::SLOW.label(), "Slow (30m)");
+        assert_eq!(TransitionSpeed::INSTANT.style(), "Instant switch");
+        assert_eq!(TransitionSpeed::VERY_FAST.style(), "Quick fade");
+        assert_eq!(TransitionSpeed::SMOOTH.style(), "Smooth glide");
+        assert_eq!(TransitionSpeed::SLOW.style(), "Slow sunset");
+        assert_eq!(
+            serde_json::to_string(&TransitionSpeed::SMOOTH).unwrap(),
+            "60"
+        );
+        assert_eq!(u32::from(TransitionSpeed::from(5)), 5);
+        assert_eq!(
+            TransitionSpeed::FAST.min_with(TransitionSpeed::SLOW),
+            TransitionSpeed::FAST
+        );
+    }
+
+    #[test]
+    fn instant_snaps() {
+        let mut s = Smoother::new();
+        s.snap(6500.0, t0());
+        assert_eq!(
+            s.step(
+                2700.0,
+                t0() + Duration::seconds(1),
+                TransitionSpeed::INSTANT
+            ),
+            2700.0
+        );
     }
 
     #[test]
     fn slow_moves_little_per_second() {
         let mut s = Smoother::new();
         s.snap(6500.0, t0());
-        let k = s.step(2700.0, t0() + Duration::seconds(1), TransitionSpeed::Slow);
+        let k = s.step(2700.0, t0() + Duration::seconds(1), TransitionSpeed::SLOW);
         assert!(k > 6490.0, "{k}");
     }
 
@@ -136,7 +218,7 @@ mod tests {
     fn clock_going_backwards_does_not_move_backwards() {
         let mut s = Smoother::new();
         s.snap(6500.0, t0());
-        let k = s.step(2700.0, t0() - Duration::seconds(2), TransitionSpeed::Fast);
+        let k = s.step(2700.0, t0() - Duration::seconds(2), TransitionSpeed::FAST);
         assert_eq!(k, 6500.0);
         assert_eq!(s.current(), Some(6500.0));
     }

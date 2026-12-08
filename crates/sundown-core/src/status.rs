@@ -8,7 +8,7 @@ use crate::preset::{ColorPlan, PlanSlot, Preset};
 use crate::ramp::ColorEffect;
 use crate::schedule::Period;
 use crate::solar::SunTimes;
-use crate::time::{humanize, WallTime};
+use crate::time::{WallTime, humanize};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -17,10 +17,18 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum Warning {
     /// The OS limits how warm colours can go (Windows gamma range).
-    RangeLimited { display: String, strength: f64 },
+    RangeLimited {
+        display: String,
+        strength: f64,
+    },
     /// Another program keeps changing colours.
-    Conflict { display: String },
-    DisplayFailed { display: String, error: BackendError },
+    Conflict {
+        display: String,
+    },
+    DisplayFailed {
+        display: String,
+        error: BackendError,
+    },
     NoDisplays,
     SettingsRecovered,
     /// The night colour is daylight, so nothing will change.
@@ -61,7 +69,9 @@ pub fn warnings_from_report(report: &ApplyReport) -> Vec<Warning> {
                 display: id.clone(),
                 strength: *strength,
             }),
-            DisplayOutcome::Conflict => Some(Warning::Conflict { display: id.clone() }),
+            DisplayOutcome::Conflict => Some(Warning::Conflict {
+                display: id.clone(),
+            }),
             DisplayOutcome::Failed { error } => Some(Warning::DisplayFailed {
                 display: id.clone(),
                 error: error.clone(),
@@ -81,6 +91,16 @@ pub struct Status {
     /// Where the schedule is heading.
     pub target_kelvin: u32,
     pub period: Period,
+    /// Badge text such as "Daylight" or "Paused".
+    pub period_label: String,
+    /// Friendly name of the applied colour, e.g. "Crisp Daylight".
+    pub kelvin_name: String,
+    /// Name of the routine overriding the preset right now.
+    pub routine: Option<String>,
+    /// The hour being previewed from the chart, if any.
+    pub preview: Option<DateTime<Utc>>,
+    pub transition_label: String,
+    pub transition_style: String,
     /// Which plan colour the main slider edits right now.
     pub slot: PlanSlot,
     pub plan: ColorPlan,
@@ -99,7 +119,10 @@ pub struct Status {
     pub warnings: Vec<Warning>,
     pub location: Coordinates,
     pub location_label: String,
+    pub location_name: Option<String>,
     pub location_is_estimate: bool,
+    pub today_sunrise: Option<DateTime<Utc>>,
+    pub today_sunset: Option<DateTime<Utc>>,
     /// Hex colour of the current whitepoint, for UI accents.
     pub swatch: String,
 }
@@ -112,7 +135,10 @@ impl Status {
             s.push_str(" · ");
             s.push_str(&reason.describe());
         } else if self.period == Period::Bedtime {
-            s.push_str(&format!(" · Wake in {}", humanize(self.next_wake - self.now)));
+            s.push_str(&format!(
+                " · Wake in {}",
+                humanize(self.next_wake - self.now)
+            ));
         } else if let Some(sunset) = self.sun.next_sunset.filter(|_| self.sun.is_up()) {
             s.push_str(&format!(" · Sunset in {}", humanize(sunset - self.now)));
         }
@@ -174,10 +200,19 @@ mod tests {
 
     #[test]
     fn headlines_for_every_period() {
-        for p in [Period::Day, Period::Sunrise, Period::Sunset, Period::Night, Period::GoingToBed] {
+        for p in [
+            Period::Day,
+            Period::Sunrise,
+            Period::Sunset,
+            Period::Night,
+            Period::GoingToBed,
+        ] {
             assert!(input(p, &[], true).ends_with('.'));
         }
-        assert_eq!(input(Period::Bedtime, &[], true), "It's bedtime. You wake in 8 hours.");
+        assert_eq!(
+            input(Period::Bedtime, &[], true),
+            "It's bedtime. You wake in 8 hours."
+        );
         assert_eq!(input(Period::Bedtime, &[], false), "It's bedtime.");
         let d = [DisableReason::App { app: "gimp".into() }];
         assert_eq!(input(Period::Day, &d, true), "Disabled for gimp.");
@@ -186,9 +221,17 @@ mod tests {
     #[test]
     fn warning_messages() {
         let all = [
-            Warning::RangeLimited { display: "a".into(), strength: 0.5 },
-            Warning::Conflict { display: "a".into() },
-            Warning::DisplayFailed { display: "a".into(), error: BackendError::Rejected },
+            Warning::RangeLimited {
+                display: "a".into(),
+                strength: 0.5,
+            },
+            Warning::Conflict {
+                display: "a".into(),
+            },
+            Warning::DisplayFailed {
+                display: "a".into(),
+                error: BackendError::Rejected,
+            },
             Warning::NoDisplays,
             Warning::SettingsRecovered,
             Warning::NoChangeAtNight,
@@ -205,7 +248,12 @@ mod tests {
         r.insert("a".into(), DisplayOutcome::Applied);
         r.insert("b".into(), DisplayOutcome::RangeLimited { strength: 0.4 });
         r.insert("c".into(), DisplayOutcome::Conflict);
-        r.insert("d".into(), DisplayOutcome::Failed { error: BackendError::Rejected });
+        r.insert(
+            "d".into(),
+            DisplayOutcome::Failed {
+                error: BackendError::Rejected,
+            },
+        );
         r.insert("e".into(), DisplayOutcome::Unchanged);
         assert_eq!(warnings_from_report(&r).len(), 3);
     }

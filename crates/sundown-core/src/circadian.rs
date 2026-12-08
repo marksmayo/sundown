@@ -6,7 +6,7 @@
 //! at the screen's colour temperature, relative to 6500 K. The result is an
 //! estimate for user feedback, not a medical measurement.
 
-use crate::color::{cie_xyz, piecewise_gaussian, planck, wavelengths, NEUTRAL_KELVIN};
+use crate::color::{NEUTRAL_KELVIN, cie_xyz, piecewise_gaussian, planck, wavelengths};
 use crate::ramp::ColorEffect;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -116,7 +116,9 @@ mod tests {
     #[test]
     fn neutral_is_one_hundred_percent() {
         assert!((melanopic_ratio(6500.0) - 1.0).abs() < 1e-12);
-        assert!((melanopic_ratio(10_000.0) - raw_ratio(10_000.0) / raw_ratio(6500.0)).abs() < 1e-12);
+        assert!(
+            (melanopic_ratio(10_000.0) - raw_ratio(10_000.0) / raw_ratio(6500.0)).abs() < 1e-12
+        );
         let r = response(6500.0, 1.0, ColorEffect::None);
         assert_eq!(r.percent, 100);
         assert_eq!(r.alertness, Alertness::Alert);
@@ -134,10 +136,22 @@ mod tests {
 
     #[test]
     fn categories_cover_the_range() {
-        assert_eq!(response(3400.0, 1.0, ColorEffect::None).alertness, Alertness::ReadyToWork);
-        assert_eq!(response(1900.0, 1.0, ColorEffect::None).alertness, Alertness::WindingDown);
-        assert_eq!(response(1200.0, 0.5, ColorEffect::None).alertness, Alertness::ReadyForSleep);
-        assert_eq!(response(6500.0, 1.0, ColorEffect::Darkroom).alertness, Alertness::ReadyForSleep);
+        assert_eq!(
+            response(3400.0, 1.0, ColorEffect::None).alertness,
+            Alertness::ReadyToWork
+        );
+        assert_eq!(
+            response(1900.0, 1.0, ColorEffect::None).alertness,
+            Alertness::WindingDown
+        );
+        assert_eq!(
+            response(1200.0, 0.5, ColorEffect::None).alertness,
+            Alertness::ReadyForSleep
+        );
+        assert_eq!(
+            response(6500.0, 1.0, ColorEffect::Darkroom).alertness,
+            Alertness::ReadyForSleep
+        );
     }
 
     #[test]

@@ -14,16 +14,48 @@ pub const MOVIE_MODE_KELVIN: f64 = 4500.0;
 pub struct AppInfo {
     /// Lower-case executable name without extension, e.g. `photoshop`.
     pub name: String,
+    /// Friendly name for display, e.g. `Adobe Photoshop`.
+    pub label: String,
     pub fullscreen: bool,
 }
 
 impl AppInfo {
     pub fn new(name: &str, fullscreen: bool) -> Self {
+        let file = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
+        let label = file
+            .strip_suffix(".exe")
+            .or_else(|| file.strip_suffix(".EXE"))
+            .or_else(|| file.strip_suffix(".app"))
+            .unwrap_or(file)
+            .to_string();
         AppInfo {
             name: normalize_app_name(name),
+            label,
             fullscreen,
         }
     }
+
+    /// Sets the friendly name.
+    pub fn with_label(mut self, label: &str) -> Self {
+        if !label.trim().is_empty() {
+            self.label = label.trim().to_string();
+        }
+        self
+    }
+}
+
+/// Whether a user's exclusion entry (an app name like "DaVinci Resolve" or
+/// an executable like "resolve.exe") matches a running app.
+pub fn app_matches(entry: &str, app: &AppInfo) -> bool {
+    let entry = normalize_app_name(entry);
+    if entry.is_empty() {
+        return false;
+    }
+    let label = app.label.to_lowercase();
+    entry == app.name
+        || entry.replace(' ', "") == app.name
+        || entry == label
+        || entry.split_whitespace().any(|w| w == app.name)
 }
 
 /// Normalises an executable path or name: file name, no extension, lower case.
@@ -116,10 +148,11 @@ impl DisableState {
 
     /// Drops reasons whose time is up.
     pub fn expire(&mut self, now: DateTime<Utc>) {
-        if let Some(DisableReason::Paused { until } | DisableReason::UntilSunrise { until }) = &self.pause {
-            if now >= *until {
-                self.pause = None;
-            }
+        if let Some(DisableReason::Paused { until } | DisableReason::UntilSunrise { until }) =
+            &self.pause
+            && now >= *until
+        {
+            self.pause = None;
         }
         if self.movie_until.is_some_and(|until| now >= until) {
             self.movie_until = None;
@@ -140,7 +173,7 @@ impl DisableState {
             out.push(p.clone());
         }
         if let Some(app) = foreground {
-            if disabled_apps.iter().any(|a| normalize_app_name(a) == app.name) {
+            if disabled_apps.iter().any(|a| app_matches(a, app)) {
                 out.push(DisableReason::App {
                     app: app.name.clone(),
                 });
@@ -168,11 +201,33 @@ mod tests {
 
     #[test]
     fn normalises_names() {
-        assert_eq!(normalize_app_name(r"C:\Program Files\Adobe\Photoshop.exe"), "photoshop");
-        assert_eq!(normalize_app_name("/Applications/Lightroom.app"), "lightroom");
+        assert_eq!(
+            normalize_app_name(r"C:\Program Files\Adobe\Photoshop.exe"),
+            "photoshop"
+        );
+        assert_eq!(
+            normalize_app_name("/Applications/Lightroom.app"),
+            "lightroom"
+        );
         assert_eq!(normalize_app_name("GIMP.EXE"), "gimp");
         assert_eq!(normalize_app_name("darktable"), "darktable");
         assert_eq!(AppInfo::new("Game.exe", true).name, "game");
+    }
+
+    #[test]
+    fn friendly_names_match_executables() {
+        let resolve = AppInfo::new(r"C:\Program Files\Blackmagic\Resolve.exe", false);
+        assert_eq!(resolve.label, "Resolve");
+        assert!(app_matches("DaVinci Resolve", &resolve));
+        let lr = AppInfo::new("lightroom.exe", false).with_label("Adobe Lightroom Classic");
+        assert_eq!(lr.label, "Adobe Lightroom Classic");
+        assert!(app_matches("Lightroom Classic", &lr));
+        assert!(app_matches("adobe lightroom classic", &lr));
+        assert!(app_matches("Figma", &AppInfo::new("Figma.app", true)));
+        assert!(app_matches("vs code", &AppInfo::new("vscode", false)));
+        assert!(!app_matches("Figma", &lr));
+        assert!(!app_matches("  ", &lr));
+        assert_eq!(AppInfo::new("x", false).with_label(" ").label, "x");
     }
 
     #[test]
@@ -181,7 +236,12 @@ mod tests {
         s.pause_for(t0(), Duration::hours(1));
         assert!(s.is_paused());
         let r = s.active(t0(), None, &[], false);
-        assert_eq!(r, vec![DisableReason::Paused { until: t0() + Duration::hours(1) }]);
+        assert_eq!(
+            r,
+            vec![DisableReason::Paused {
+                until: t0() + Duration::hours(1)
+            }]
+        );
         s.resume();
         assert!(s.active(t0(), None, &[], false).is_empty());
     }
@@ -191,7 +251,10 @@ mod tests {
         let mut s = DisableState::new();
         let sunrise = t0() + Duration::hours(10);
         s.pause_until(sunrise);
-        assert_eq!(s.active(t0(), None, &[], false)[0].describe(), "Disabled until sunrise");
+        assert_eq!(
+            s.active(t0(), None, &[], false)[0].describe(),
+            "Disabled until sunrise"
+        );
     }
 
     #[test]
@@ -201,7 +264,9 @@ mod tests {
         let ps = AppInfo::new("photoshop", false);
         assert_eq!(
             s.active(t0(), Some(&ps), &apps, false),
-            vec![DisableReason::App { app: "photoshop".into() }]
+            vec![DisableReason::App {
+                app: "photoshop".into()
+            }]
         );
         let game = AppInfo::new("game.exe", true);
         assert!(s.active(t0(), Some(&game), &apps, false).is_empty());
@@ -224,7 +289,13 @@ mod tests {
     #[test]
     fn descriptions() {
         let until = t0();
-        assert_eq!(DisableReason::Paused { until }.describe(), "Disabled for now");
-        assert_eq!(DisableReason::App { app: "x".into() }.describe(), "Disabled for x");
+        assert_eq!(
+            DisableReason::Paused { until }.describe(),
+            "Disabled for now"
+        );
+        assert_eq!(
+            DisableReason::App { app: "x".into() }.describe(),
+            "Disabled for x"
+        );
     }
 }

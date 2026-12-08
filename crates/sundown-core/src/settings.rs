@@ -4,6 +4,7 @@ use crate::geo::Coordinates;
 use crate::hotkeys::HotkeySettings;
 use crate::preset::{ColorPlan, Preset};
 use crate::ramp::ColorEffect;
+use crate::routines::Routines;
 use crate::schedule::DEFAULT_SLEEP_HOURS;
 use crate::time::WallTime;
 use crate::transition::TransitionSpeed;
@@ -22,6 +23,8 @@ pub struct Settings {
     pub version: u32,
     /// `None` until set; a time-zone estimate is used meanwhile.
     pub location: Option<Coordinates>,
+    /// Display name for the location, e.g. "Los Angeles, CA".
+    pub location_name: Option<String>,
     pub wake_time: WallTime,
     pub preset: Preset,
     /// Colours used when `preset` is `Custom`.
@@ -41,6 +44,11 @@ pub struct Settings {
     pub backwards_alarm: bool,
     /// Re-apply colours when another program resets them.
     pub watchdog: bool,
+    /// Use a software cursor so the pointer is tinted too.
+    pub match_cursor_warmth: bool,
+    /// Record the nightly screen-off window and evening warmth (on device).
+    pub sleep_insights: bool,
+    pub routines: Routines,
 }
 
 impl Default for Settings {
@@ -48,12 +56,13 @@ impl Default for Settings {
         Settings {
             version: SETTINGS_VERSION,
             location: None,
+            location_name: None,
             wake_time: WallTime::default(),
             preset: Preset::Recommended,
             custom_plan: Preset::Recommended.plan().expect("built-in plan"),
             bedtime_mode: true,
             sleep_hours: DEFAULT_SLEEP_HOURS,
-            transition_speed: TransitionSpeed::Fast,
+            transition_speed: TransitionSpeed::SMOOTH,
             brightness: 1.0,
             effect: ColorEffect::None,
             disable_fullscreen: false,
@@ -64,6 +73,9 @@ impl Default for Settings {
             dark_mode_at_sunset: false,
             backwards_alarm: true,
             watchdog: true,
+            match_cursor_warmth: false,
+            sleep_insights: true,
+            routines: Routines::default(),
         }
     }
 }
@@ -91,7 +103,9 @@ pub enum LoadOutcome {
     /// No file yet; defaults returned.
     FirstRun,
     /// The file was unreadable; it was kept at `backup` and defaults returned.
-    Recovered { backup: PathBuf },
+    Recovered {
+        backup: PathBuf,
+    },
 }
 
 /// Loads and saves settings.
@@ -123,39 +137,53 @@ impl FileStore {
     }
 }
 
-impl SettingsStore for FileStore {
-    fn load(&self) -> Result<(Settings, LoadOutcome), SettingsError> {
+impl FileStore {
+    /// Loads any JSON document, recovering from damage like settings do.
+    pub fn load_json<T: serde::de::DeserializeOwned + Default>(
+        &self,
+    ) -> Result<(T, LoadOutcome), SettingsError> {
         let text = match fs::read_to_string(&self.path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((Settings::default(), LoadOutcome::FirstRun));
+                return Ok((T::default(), LoadOutcome::FirstRun));
             }
             Err(e) => return Err(e.into()),
         };
         match serde_json::from_str(&text) {
-            Ok(settings) => Ok((settings, LoadOutcome::Loaded)),
+            Ok(v) => Ok((v, LoadOutcome::Loaded)),
             Err(_) => {
                 // Keep the damaged file for the user; never overwrite it.
                 let backup = self.sibling("bak");
                 fs::rename(&self.path, &backup)?;
-                Ok((Settings::default(), LoadOutcome::Recovered { backup }))
+                Ok((T::default(), LoadOutcome::Recovered { backup }))
             }
         }
     }
 
-    fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
+    /// Saves any JSON document atomically.
+    pub fn save_json<T: Serialize>(&self, value: &T) -> Result<(), SettingsError> {
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir)?;
         }
         // Write to a temporary file and rename over the original, so a crash
-        // or power loss mid-write never leaves a truncated settings file.
+        // or power loss mid-write never leaves a truncated file.
         let tmp = self.sibling("tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(settings)?)?;
+        fs::write(&tmp, serde_json::to_string_pretty(value)?)?;
         if let Err(e) = fs::rename(&tmp, &self.path) {
             let _ = fs::remove_file(&tmp);
             return Err(e.into());
         }
         Ok(())
+    }
+}
+
+impl SettingsStore for FileStore {
+    fn load(&self) -> Result<(Settings, LoadOutcome), SettingsError> {
+        self.load_json()
+    }
+
+    fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
+        self.save_json(settings)
     }
 }
 
@@ -214,7 +242,10 @@ mod tests {
         let store = FileStore::new(dir.path().join("nested").join("settings.json"));
         let (s, outcome) = store.load().unwrap();
         assert_eq!(outcome, LoadOutcome::FirstRun);
-        let changed = Settings { wake_time: WallTime::new(5, 45), ..s };
+        let changed = Settings {
+            wake_time: WallTime::new(5, 45),
+            ..s
+        };
         store.save(&changed).unwrap();
         let (loaded, outcome) = store.load().unwrap();
         assert_eq!(outcome, LoadOutcome::Loaded);

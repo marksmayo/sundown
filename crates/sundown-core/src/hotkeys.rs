@@ -131,12 +131,11 @@ fn canonical_key(key: &str) -> Option<String> {
     if key.len() == 1 && key.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Some(key.to_ascii_uppercase());
     }
-    if let Some(n) = lower.strip_prefix('f') {
-        if let Ok(n) = n.parse::<u8>() {
-            if (1..=24).contains(&n) {
-                return Some(format!("F{n}"));
-            }
-        }
+    if let Some(n) = lower.strip_prefix('f')
+        && let Ok(n) = n.parse::<u8>()
+        && (1..=24).contains(&n)
+    {
+        return Some(format!("F{n}"));
     }
     None
 }
@@ -179,18 +178,32 @@ mod tests {
 
     #[test]
     fn normalises_spelling_and_order() {
-        assert_eq!(normalize("shift + alt + pgdn").unwrap(), "Alt+Shift+PageDown");
+        assert_eq!(
+            normalize("shift + alt + pgdn").unwrap(),
+            "Alt+Shift+PageDown"
+        );
         assert_eq!(normalize("cmd+option+f12").unwrap(), "Alt+Super+F12");
         assert_eq!(normalize("control+x").unwrap(), "Ctrl+X");
         assert_eq!(normalize("Alt+home").unwrap(), "Alt+Home");
-        for k in ["up", "down", "left", "right", "insert", "delete", "space", "pgup", "end"] {
+        for k in [
+            "up", "down", "left", "right", "insert", "delete", "space", "pgup", "end",
+        ] {
             assert!(normalize(&format!("Ctrl+{k}")).is_ok(), "{k}");
         }
     }
 
     #[test]
     fn rejects_bad_bindings() {
-        for bad in ["End", "Alt+", "Alt+Alt+End", "Alt+End+Home", "Alt+F99", "Alt+Fx", "Alt+??", ""] {
+        for bad in [
+            "End",
+            "Alt+",
+            "Alt+Alt+End",
+            "Alt+End+Home",
+            "Alt+F99",
+            "Alt+Fx",
+            "Alt+??",
+            "",
+        ] {
             assert!(normalize(bad).is_err(), "{bad}");
         }
         assert!(HotkeyError::Invalid("x".into()).to_string().contains("x"));

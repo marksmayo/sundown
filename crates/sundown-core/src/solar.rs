@@ -31,7 +31,8 @@ pub fn elevation(t: DateTime<Utc>, at: Coordinates) -> f64 {
     let true_long = l0 + c;
     let omega = (125.04 - 1934.136 * tc).to_radians();
     let lambda = (true_long - 0.005_69 - 0.004_78 * omega.sin()).to_radians();
-    let eps0 = 23.0 + (26.0 + (21.448 - tc * (46.815 + tc * (0.000_59 - tc * 0.001_813))) / 60.0) / 60.0;
+    let eps0 =
+        23.0 + (26.0 + (21.448 - tc * (46.815 + tc * (0.000_59 - tc * 0.001_813))) / 60.0) / 60.0;
     let eps = (eps0 + 0.002_56 * omega.cos()).to_radians();
     let decl = (eps.sin() * lambda.sin()).asin();
 
@@ -193,22 +194,52 @@ mod tests {
     fn la_summer_sunrise_and_sunset_match_almanac() {
         // NOAA: LA (34.0N 118.5W) 2026-06-21 sunrise ≈ 12:42 UTC, sunset ≈ 03:08 UTC (+1d).
         let start = utc(2026, 6, 21, 8, 0);
-        let rise = find_event(start, la(), SunEvent::Sunrise, Direction::Forward, Duration::hours(24))
-            .unwrap();
-        let set = find_event(start, la(), SunEvent::Sunset, Direction::Forward, Duration::hours(24))
-            .unwrap();
-        assert!((rise - utc(2026, 6, 21, 12, 42)).num_minutes().abs() <= 3, "{rise}");
-        assert!((set - utc(2026, 6, 22, 3, 8)).num_minutes().abs() <= 3, "{set}");
+        let rise = find_event(
+            start,
+            la(),
+            SunEvent::Sunrise,
+            Direction::Forward,
+            Duration::hours(24),
+        )
+        .unwrap();
+        let set = find_event(
+            start,
+            la(),
+            SunEvent::Sunset,
+            Direction::Forward,
+            Duration::hours(24),
+        )
+        .unwrap();
+        assert!(
+            (rise - utc(2026, 6, 21, 12, 42)).num_minutes().abs() <= 3,
+            "{rise}"
+        );
+        assert!(
+            (set - utc(2026, 6, 22, 3, 8)).num_minutes().abs() <= 3,
+            "{set}"
+        );
     }
 
     #[test]
     fn backward_search_finds_previous_event() {
         let now = utc(2026, 6, 21, 18, 0);
-        let rise = find_event(now, la(), SunEvent::Sunrise, Direction::Backward, Duration::hours(24))
-            .unwrap();
+        let rise = find_event(
+            now,
+            la(),
+            SunEvent::Sunrise,
+            Direction::Backward,
+            Duration::hours(24),
+        )
+        .unwrap();
         assert!(rise < now && (now - rise).num_hours() < 6, "{rise}");
-        let set = find_event(now, la(), SunEvent::Sunset, Direction::Backward, Duration::hours(24))
-            .unwrap();
+        let set = find_event(
+            now,
+            la(),
+            SunEvent::Sunset,
+            Direction::Backward,
+            Duration::hours(24),
+        )
+        .unwrap();
         assert!(set < rise);
     }
 
@@ -234,7 +265,13 @@ mod tests {
 
     #[test]
     fn short_window_still_scans_once() {
-        let r = find_event(utc(2026, 6, 21, 12, 40), la(), SunEvent::Sunrise, Direction::Forward, Duration::seconds(1));
+        let r = find_event(
+            utc(2026, 6, 21, 12, 40),
+            la(),
+            SunEvent::Sunrise,
+            Direction::Forward,
+            Duration::seconds(1),
+        );
         assert!(r.is_some());
     }
 }

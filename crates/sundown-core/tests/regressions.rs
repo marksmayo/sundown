@@ -5,12 +5,12 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use sundown_core::color::Kelvin;
 use sundown_core::disable::AppInfo;
 use sundown_core::display::mock::{FakeDisplay, MockBackend};
-use sundown_core::display::{reset_all, Applier, BackendError, DisplayOutcome};
+use sundown_core::display::{Applier, BackendError, DisplayOutcome, reset_all};
 use sundown_core::engine::{Engine, Services};
 use sundown_core::geo::Coordinates;
 use sundown_core::hotkeys::{HotkeyAction, HotkeyError, HotkeySettings};
 use sundown_core::preset::{ColorPlan, Preset};
-use sundown_core::ramp::{build_ramp, ColorEffect, GammaRamp, Look};
+use sundown_core::ramp::{ColorEffect, GammaRamp, Look, build_ramp};
 use sundown_core::settings::{FileStore, LoadOutcome, Settings, SettingsStore};
 use sundown_core::status::Warning;
 use sundown_core::system::{ManualForeground, NoTheme};
@@ -32,7 +32,11 @@ fn applier(displays: Vec<FakeDisplay>) -> (MockBackend, Applier) {
     (b, a)
 }
 
-fn engine_at(now: DateTime<Utc>, settings: Settings, loc: Coordinates) -> (Engine, ManualClock, MockBackend, ManualForeground) {
+fn engine_at(
+    now: DateTime<Utc>,
+    settings: Settings,
+    loc: Coordinates,
+) -> (Engine, ManualClock, MockBackend, ManualForeground) {
     let clock = ManualClock::new(now);
     let backend = MockBackend::with_displays(vec![FakeDisplay::new("main", 256)]);
     let fg = ManualForeground::default();
@@ -44,6 +48,8 @@ fn engine_at(now: DateTime<Utc>, settings: Settings, loc: Coordinates) -> (Engin
             zone: Box::new(Zone(chrono::Utc)),
             foreground: Box::new(fg.clone()),
             theme: Box::new(NoTheme),
+            activity: Box::new(sundown_core::system::NoActivity),
+            cursor: Box::new(sundown_core::system::NoCursor),
         },
         loc,
     );
@@ -63,15 +69,25 @@ fn b01_rejected_ramp_falls_back_to_warmest_accepted() {
     };
     assert!(strength > 0.3 && strength < 1.0, "{strength}");
     let applied = b.ramp("win");
-    assert_ne!(applied, GammaRamp::identity(256), "something must be applied");
+    assert_ne!(
+        applied,
+        GammaRamp::identity(256),
+        "something must be applied"
+    );
     assert!(applied.deviation_from(&GammaRamp::identity(256)) <= 0.45);
     // A slightly different look is still limited, without new failures.
-    let again = a.apply(&Look::new(2350.0, 1.0, ColorEffect::None), t(2026, 1, 1, 22, 0));
+    let again = a.apply(
+        &Look::new(2350.0, 1.0, ColorEffect::None),
+        t(2026, 1, 1, 22, 0),
+    );
     assert!(matches!(again["win"], DisplayOutcome::RangeLimited { .. }));
     // After expanding the range the full look applies.
     b.hw.lock().unwrap().displays[0].max_deviation = None;
     a.reset_limits();
-    assert_eq!(a.apply(&warm(), t(2026, 1, 1, 22, 0))["win"], DisplayOutcome::Applied);
+    assert_eq!(
+        a.apply(&warm(), t(2026, 1, 1, 22, 0))["win"],
+        DisplayOutcome::Applied
+    );
 }
 
 /// B02: Fighting another tint program (Night Light etc.) causes flicker.
@@ -83,7 +99,10 @@ fn b02_repeated_external_resets_are_reported_as_conflict_and_backed_off() {
     let mut last = None;
     for i in 0..3 {
         b.tamper("a", GammaRamp::identity(256));
-        last = a.check_drift(start + Duration::seconds(5 * (i + 1))).get("a").cloned();
+        last = a
+            .check_drift(start + Duration::seconds(5 * (i + 1)))
+            .get("a")
+            .cloned();
     }
     assert_eq!(last, Some(DisplayOutcome::Conflict));
     // While backing off, we leave the other program alone.
@@ -132,9 +151,15 @@ fn b04_wake_time_across_dst_fall_back() {
     // 2026-10-31 12:00 PDT; DST ends 2026-11-01 02:00.
     let now = t(2026, 10, 31, 19, 0);
     // 07:00 PST = 15:00 UTC.
-    assert_eq!(WallTime::new(7, 0).next_after(now, &la), t(2026, 11, 1, 15, 0));
+    assert_eq!(
+        WallTime::new(7, 0).next_after(now, &la),
+        t(2026, 11, 1, 15, 0)
+    );
     // 01:30 happens twice; use the first.
-    assert_eq!(WallTime::new(1, 30).next_after(now, &la), t(2026, 11, 1, 8, 30));
+    assert_eq!(
+        WallTime::new(1, 30).next_after(now, &la),
+        t(2026, 11, 1, 8, 30)
+    );
 }
 
 /// B05: Screen must not stay tinted after quit or crash.
@@ -148,7 +173,10 @@ fn b05_dropping_the_applier_restores_displays() {
 
 #[test]
 fn b05_reset_all_clears_leftover_tint() {
-    let b = MockBackend::with_displays(vec![FakeDisplay::new("a", 256), FakeDisplay::new("b", 1024)]);
+    let b = MockBackend::with_displays(vec![
+        FakeDisplay::new("a", 256),
+        FakeDisplay::new("b", 1024),
+    ]);
     b.tamper("a", build_ramp(&GammaRamp::identity(256), &warm()));
     let mut backend = b.clone();
     assert!(reset_all(&mut backend).is_empty());
@@ -229,11 +257,11 @@ fn b10_large_clock_jump_snaps_to_target() {
     let night = t(2026, 1, 1, 23, 0);
     s.snap(2700.0, night);
     let earlier = night - Duration::hours(10);
-    let k = s.step(6500.0, earlier, TransitionSpeed::Slow);
+    let k = s.step(6500.0, earlier, TransitionSpeed::SLOW);
     assert!((k - 6500.0).abs() < 1e-6, "{k}");
     let mut s = Smoother::new();
     s.snap(2700.0, night);
-    let k = s.step(6500.0, night + Duration::minutes(6), TransitionSpeed::Slow);
+    let k = s.step(6500.0, night + Duration::minutes(6), TransitionSpeed::SLOW);
     assert!((k - 6500.0).abs() < 1e-6, "{k}");
 }
 
@@ -257,7 +285,10 @@ fn b11_calibration_is_preserved() {
 #[test]
 fn b12_leftover_tint_is_not_captured_as_original() {
     let mut d = FakeDisplay::new("a", 256);
-    d.ramp = build_ramp(&GammaRamp::identity(256), &Look::new(3400.0, 1.0, ColorEffect::None));
+    d.ramp = build_ramp(
+        &GammaRamp::identity(256),
+        &Look::new(3400.0, 1.0, ColorEffect::None),
+    );
     let (_, a) = applier(vec![d]);
     assert_eq!(a.original("a"), Some(&GammaRamp::identity(256)));
 }
@@ -274,7 +305,10 @@ fn b13_corrupt_settings_are_backed_up_and_defaults_used() {
     let LoadOutcome::Recovered { backup } = outcome else {
         panic!("expected Recovered, got {outcome:?}");
     };
-    assert_eq!(std::fs::read_to_string(backup).unwrap(), "{ this is not json");
+    assert_eq!(
+        std::fs::read_to_string(backup).unwrap(),
+        "{ this is not json"
+    );
 }
 
 #[test]
@@ -283,7 +317,12 @@ fn b13_save_is_atomic_and_leaves_no_temp_file() {
     let path = dir.path().join("settings.json");
     let store = FileStore::new(&path);
     store.save(&Settings::default()).unwrap();
-    store.save(&Settings { brightness: 0.5, ..Settings::default() }).unwrap();
+    store
+        .save(&Settings {
+            brightness: 0.5,
+            ..Settings::default()
+        })
+        .unwrap();
     let names: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -306,9 +345,15 @@ fn b14_missing_location_uses_estimate_and_says_so() {
 #[test]
 fn b15_hotkeys_can_be_changed_disabled_and_validated() {
     let mut h = HotkeySettings::default();
-    h.bindings.insert(HotkeyAction::DisableForHour, "Ctrl+Alt+F9".into());
-    assert!(h.active().unwrap().contains(&(HotkeyAction::DisableForHour, "Ctrl+Alt+F9".into())));
-    h.bindings.insert(HotkeyAction::Dimmer, "ctrl+alt+f9".into());
+    h.bindings
+        .insert(HotkeyAction::DisableForHour, "Ctrl+Alt+F9".into());
+    assert!(
+        h.active()
+            .unwrap()
+            .contains(&(HotkeyAction::DisableForHour, "Ctrl+Alt+F9".into()))
+    );
+    h.bindings
+        .insert(HotkeyAction::Dimmer, "ctrl+alt+f9".into());
     assert!(matches!(h.active(), Err(HotkeyError::Duplicate(_))));
     h.enabled = false;
     assert_eq!(h.active(), Ok(vec![]));
@@ -323,7 +368,11 @@ fn b16_daylight_night_colour_is_explained() {
         location: Some(Coordinates::new(34.0, -118.5).unwrap()),
         ..Settings::default()
     };
-    let (mut e, _, _, _) = engine_at(t(2026, 1, 2, 5, 0), settings, Coordinates::new(0.0, 0.0).unwrap());
+    let (mut e, _, _, _) = engine_at(
+        t(2026, 1, 2, 5, 0),
+        settings,
+        Coordinates::new(0.0, 0.0).unwrap(),
+    );
     assert!(e.tick().warnings.contains(&Warning::NoChangeAtNight));
 }
 

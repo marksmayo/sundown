@@ -1,6 +1,8 @@
 //! Clocks, time zones and local wall-clock times.
 
-use chrono::{DateTime, Duration, Local, LocalResult, NaiveDateTime, NaiveTime, Offset, TimeZone, Utc};
+use chrono::{
+    DateTime, Duration, Local, LocalResult, NaiveDateTime, NaiveTime, Offset, TimeZone, Utc,
+};
 
 /// Longest DST gap we step across when resolving a local time.
 const MAX_GAP_MINUTES: u32 = 180;
@@ -93,7 +95,10 @@ where
     }
 
     fn offset_seconds(&self, t: DateTime<Utc>) -> i32 {
-        self.0.offset_from_utc_datetime(&t.naive_utc()).fix().local_minus_utc()
+        self.0
+            .offset_from_utc_datetime(&t.naive_utc())
+            .fix()
+            .local_minus_utc()
     }
 }
 
@@ -291,7 +296,10 @@ mod tests {
         let z = zone(-5);
         let t = utc(2026, 1, 1, 12, 0);
         assert_eq!(z.offset_seconds(t), -5 * 3600);
-        let local = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap().and_hms_opt(7, 0, 0).unwrap();
+        let local = NaiveDate::from_ymd_opt(2026, 1, 1)
+            .unwrap()
+            .and_hms_opt(7, 0, 0)
+            .unwrap();
         assert_eq!(z.to_local(t), local);
         assert_eq!(z.to_utc(local), t);
     }

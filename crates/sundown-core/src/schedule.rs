@@ -5,9 +5,10 @@
 //! immune to time-zone mistakes. The bedtime window is anchored to the user's
 //! wake time in local wall-clock time.
 
-use crate::color::{lerp_mired, NEUTRAL_KELVIN};
+use crate::color::{NEUTRAL_KELVIN, lerp_mired};
 use crate::geo::Coordinates;
 use crate::preset::ColorPlan;
+use crate::routines::{self, Routines, SunDays};
 use crate::solar;
 use crate::time::{TimeZoneProvider, WallTime};
 use chrono::{DateTime, Duration, Utc};
@@ -34,6 +35,20 @@ pub enum Period {
     Bedtime,
 }
 
+impl Period {
+    /// Badge text, e.g. "Daylight".
+    pub fn label(self) -> &'static str {
+        match self {
+            Period::Day => "Daylight",
+            Period::Sunrise => "Sunrise",
+            Period::Sunset => "Sunset",
+            Period::Night => "Evening",
+            Period::GoingToBed => "Wind-down",
+            Period::Bedtime => "Bedtime",
+        }
+    }
+}
+
 /// Inputs that do not change from tick to tick.
 #[derive(Clone, Copy, Debug)]
 pub struct ScheduleConfig {
@@ -55,6 +70,8 @@ pub struct Target {
     /// 0.0 outside the bedtime window, 1.0 inside it.
     pub bedtime: f64,
     pub elevation: f64,
+    /// Index of the routine overriding the preset, if any.
+    pub routine: Option<usize>,
 }
 
 /// Fraction of daylight for a solar elevation.
@@ -81,11 +98,7 @@ fn sleep_duration(hours: f64) -> Duration {
     Duration::seconds((hours * 3600.0) as i64)
 }
 
-fn bedtime_factor(
-    now: DateTime<Utc>,
-    config: &ScheduleConfig,
-    zone: &dyn TimeZoneProvider,
-) -> f64 {
+fn bedtime_factor(now: DateTime<Utc>, config: &ScheduleConfig, zone: &dyn TimeZoneProvider) -> f64 {
     if !config.bedtime_mode {
         return 0.0;
     }
@@ -132,6 +145,50 @@ pub fn target(now: DateTime<Utc>, config: &ScheduleConfig, zone: &dyn TimeZonePr
         daylight,
         bedtime,
         elevation,
+        routine: None,
+    }
+}
+
+/// The preset schedule plus user routines.
+pub struct Planner<'a> {
+    pub config: ScheduleConfig,
+    pub zone: &'a dyn TimeZoneProvider,
+    pub routines: &'a Routines,
+    pub sun: &'a SunDays,
+}
+
+impl Planner<'_> {
+    /// The colour at `now`, with any active routine applied.
+    pub fn target(&self, now: DateTime<Utc>) -> Target {
+        let mut t = target(now, &self.config, self.zone);
+        if let Some(hit) = routines::active(now, t.kelvin, self.routines, self.sun, self.zone) {
+            t.kelvin = hit.kelvin;
+            t.routine = Some(hit.index);
+        }
+        t
+    }
+
+    /// Samples [`Planner::target`] from `start` for `hours` every `step_minutes`.
+    pub fn forecast(
+        &self,
+        start: DateTime<Utc>,
+        hours: u32,
+        step_minutes: u32,
+    ) -> Vec<ForecastPoint> {
+        let step = i64::from(step_minutes.max(1));
+        let count = i64::from(hours) * 60 / step;
+        (0..=count)
+            .map(|i| {
+                let at = start + Duration::minutes(i * step);
+                let t = self.target(at);
+                ForecastPoint {
+                    at,
+                    kelvin: t.kelvin,
+                    elevation: t.elevation,
+                    period: t.period,
+                }
+            })
+            .collect()
     }
 }
 
@@ -272,7 +329,54 @@ mod tests {
         assert_eq!(f.len(), 24 * 4 + 1);
         assert!(f.iter().any(|p| p.period == Period::Bedtime));
         assert!(f.iter().any(|p| p.period == Period::Day));
-        assert_eq!(forecast(local(12, 0), 1, 0, &config(), &la_zone()).len(), 61);
+        assert_eq!(
+            forecast(local(12, 0), 1, 0, &config(), &la_zone()).len(),
+            61
+        );
+    }
+
+    #[test]
+    fn planner_applies_routines() {
+        let routines = Routines::default();
+        let sun = SunDays::new(config().location);
+        let zone = la_zone();
+        let p = Planner {
+            config: config(),
+            zone: &zone,
+            routines: &routines,
+            sun: &sun,
+        };
+        let t = p.target(local(23, 0));
+        assert_eq!(t.routine, Some(2));
+        assert!((t.kelvin - 1900.0).abs() < 1e-6);
+        assert_eq!(p.target(local(13, 0)).routine, None);
+        let f = p.forecast(local(12, 0), 24, 60);
+        assert_eq!(f.len(), 25);
+        assert!(f.iter().any(|x| (x.kelvin - 1900.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn period_labels() {
+        let all = [
+            Period::Day,
+            Period::Sunrise,
+            Period::Sunset,
+            Period::Night,
+            Period::GoingToBed,
+            Period::Bedtime,
+        ];
+        let labels: Vec<_> = all.iter().map(|p| p.label()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Daylight",
+                "Sunrise",
+                "Sunset",
+                "Evening",
+                "Wind-down",
+                "Bedtime"
+            ]
+        );
     }
 
     #[test]

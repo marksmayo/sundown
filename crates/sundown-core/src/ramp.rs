@@ -1,6 +1,6 @@
 //! Gamma ramps: per-channel lookup tables written to the display hardware.
 
-use crate::color::{whitepoint, NEUTRAL_KELVIN};
+use crate::color::{NEUTRAL_KELVIN, whitepoint};
 use serde::{Deserialize, Serialize};
 
 /// Dimmest brightness Sundown will apply, so the screen never goes black.
