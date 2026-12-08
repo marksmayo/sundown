@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sundown-core", "crates/sundown-platform"]
+members = ["crates/sundown-core", "crates/sundown-platform", "app/src-tauri"]
 default-members = ["crates/sundown-core", "crates/sundown-platform"]
 
 [workspace.package]
