@@ -14,6 +14,11 @@ updates:
     directory: /app
     schedule:
       interval: weekly
+    ignore:
+      # Must stay on the same minor as the Rust `tauri` crate (the build
+      # refuses mismatches); bump it by hand together with the crate.
+      - dependency-name: "@tauri-apps/api"
+        update-types: ["version-update:semver-minor"]
     groups:
       tauri:
         patterns: ["@tauri-apps/*"]
