@@ -4,7 +4,7 @@ members = ["crates/sundown-core", "crates/sundown-platform", "app/src-tauri"]
 default-members = ["crates/sundown-core", "crates/sundown-platform"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/marksmayo/sundown"
