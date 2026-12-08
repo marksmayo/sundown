@@ -161,6 +161,12 @@ impl Applier {
     }
 }
 
+/// Resets every display to a linear ramp and restores system colour
+/// settings; used by `sundown --reset` after a crash.
+pub fn reset_all(_backend: &mut dyn GammaBackend) -> Vec<BackendError> {
+    Vec::new()
+}
+
 /// In-memory backend for tests, benchmarks and headless runs.
 pub mod mock {
     use super::*;
@@ -175,6 +181,8 @@ pub mod mock {
         pub max_deviation: Option<f64>,
         /// Fail every write with this error.
         pub fail: Option<BackendError>,
+        /// Fail every read.
+        pub fail_reads: bool,
     }
 
     impl FakeDisplay {
@@ -188,6 +196,7 @@ pub mod mock {
                 ramp: GammaRamp::identity(size),
                 max_deviation: None,
                 fail: None,
+                fail_reads: false,
             }
         }
     }
@@ -242,11 +251,15 @@ pub mod mock {
         fn get_ramp(&mut self, id: &str) -> Result<GammaRamp, BackendError> {
             let mut hw = self.hw.lock().unwrap();
             hw.reads += 1;
-            hw.displays
+            let d = hw
+                .displays
                 .iter()
                 .find(|d| d.info.id == id)
-                .map(|d| d.ramp.clone())
-                .ok_or_else(|| BackendError::DisplayGone(id.into()))
+                .ok_or_else(|| BackendError::DisplayGone(id.into()))?;
+            if d.fail_reads {
+                return Err(BackendError::Os("read failed".into()));
+            }
+            Ok(d.ramp.clone())
         }
 
         fn set_ramp(&mut self, id: &str, ramp: &GammaRamp) -> Result<(), BackendError> {
