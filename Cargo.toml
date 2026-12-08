@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/sundown-core"]
-default-members = ["crates/sundown-core"]
+members = ["crates/sundown-core", "crates/sundown-platform"]
+default-members = ["crates/sundown-core", "crates/sundown-platform"]
 
 [workspace.package]
 version = "0.1.0"
