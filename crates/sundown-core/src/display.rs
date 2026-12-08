@@ -81,6 +81,10 @@ struct DisplayState {
     info: DisplayInfo,
     original: GammaRamp,
     applied: Option<GammaRamp>,
+    /// We have written to this display since the last restore.
+    touched: bool,
+    /// The look behind `applied`, and its range-limit strength if limited.
+    applied_look: Option<(Look, Option<f64>)>,
     /// Largest deviation from `original` the OS accepted.
     max_ok: Option<f64>,
     /// Smallest deviation from `original` the OS rejected.
@@ -102,6 +106,8 @@ impl DisplayState {
             info,
             original,
             applied: None,
+            touched: false,
+            applied_look: None,
             max_ok: None,
             min_bad: None,
             resets: Vec::new(),
@@ -173,11 +179,23 @@ impl Applier {
                 DisplayOutcome::Conflict
             } else {
                 state.backoff_until = None;
-                let target = build_ramp(&state.original, look);
-                if state.applied.as_ref() == Some(&target) {
-                    DisplayOutcome::Unchanged
-                } else {
-                    write_within_limits(self.backend.as_mut(), id, state, target)
+                match state.applied_look.filter(|(l, _)| l == look && state.applied.is_some()) {
+                    Some((_, Some(strength))) => DisplayOutcome::RangeLimited { strength },
+                    Some((_, None)) => DisplayOutcome::Unchanged,
+                    None => {
+                        let target = build_ramp(&state.original, look);
+                        let outcome = if state.applied.as_ref() == Some(&target) {
+                            DisplayOutcome::Unchanged
+                        } else {
+                            write_within_limits(self.backend.as_mut(), id, state, target)
+                        };
+                        state.applied_look = match outcome {
+                            DisplayOutcome::Applied | DisplayOutcome::Unchanged => Some((*look, None)),
+                            DisplayOutcome::RangeLimited { strength } => Some((*look, Some(strength))),
+                            _ => None,
+                        };
+                        outcome
+                    }
                 }
             };
             report.insert(id.clone(), outcome);
@@ -212,7 +230,10 @@ impl Applier {
                 DisplayOutcome::Conflict
             } else {
                 match self.backend.set_ramp(id, &applied) {
-                    Ok(()) => DisplayOutcome::Reapplied,
+                    Ok(()) => {
+                        state.touched = true;
+                        DisplayOutcome::Reapplied
+                    }
                     Err(error) => DisplayOutcome::Failed { error },
                 }
             };
@@ -225,7 +246,8 @@ impl Applier {
     pub fn restore(&mut self) -> Vec<BackendError> {
         let mut errors = Vec::new();
         for (id, state) in self.displays.iter_mut() {
-            if state.applied.take().is_some() {
+            state.applied = None;
+            if std::mem::take(&mut state.touched) {
                 if let Err(e) = self.backend.set_ramp(id, &state.original) {
                     errors.push(e);
                 }
@@ -268,6 +290,7 @@ fn write_within_limits(
         match backend.set_ramp(id, &target) {
             Ok(()) => {
                 state.accept(full);
+                state.touched = true;
                 state.applied = Some(target);
                 return DisplayOutcome::Applied;
             }
@@ -284,6 +307,7 @@ fn write_within_limits(
         match backend.set_ramp(id, &ramp) {
             Ok(()) => {
                 state.accept(d);
+                state.touched = true;
                 state.applied = Some(ramp);
                 Ok(true)
             }

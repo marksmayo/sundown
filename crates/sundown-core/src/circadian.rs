@@ -25,16 +25,34 @@ fn raw_ratio(kelvin: f64) -> f64 {
     mel / phot
 }
 
+const STEP: f64 = 50.0;
+const LEN: usize = 181; // 1000..=10000 K every 50 K
+
+fn table() -> &'static [f64; LEN] {
+    static TABLE: OnceLock<[f64; LEN]> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let neutral = raw_ratio(f64::from(NEUTRAL_KELVIN));
+        let mut t = [0.0; LEN];
+        for (i, slot) in t.iter_mut().enumerate() {
+            *slot = raw_ratio(1000.0 + STEP * i as f64) / neutral;
+        }
+        t
+    })
+}
+
 /// Melanopic content per unit of perceived brightness, relative to 6500 K.
+/// Precomputed every 50 K and interpolated (the integral is slow).
 pub fn melanopic_ratio(kelvin: f64) -> f64 {
-    static NEUTRAL: OnceLock<f64> = OnceLock::new();
-    let neutral = *NEUTRAL.get_or_init(|| raw_ratio(f64::from(NEUTRAL_KELVIN)));
     let k = if kelvin.is_nan() {
         f64::from(NEUTRAL_KELVIN)
     } else {
         kelvin.clamp(1000.0, 10_000.0)
     };
-    raw_ratio(k) / neutral
+    let pos = (k - 1000.0) / STEP;
+    let i = (pos.floor() as usize).min(LEN - 2);
+    let frac = pos - i as f64;
+    let t = table();
+    t[i] + (t[i + 1] - t[i]) * frac
 }
 
 /// How stimulating the light is, in plain words.
@@ -98,6 +116,7 @@ mod tests {
     #[test]
     fn neutral_is_one_hundred_percent() {
         assert!((melanopic_ratio(6500.0) - 1.0).abs() < 1e-12);
+        assert!((melanopic_ratio(10_000.0) - raw_ratio(10_000.0) / raw_ratio(6500.0)).abs() < 1e-12);
         let r = response(6500.0, 1.0, ColorEffect::None);
         assert_eq!(r.percent, 100);
         assert_eq!(r.alertness, Alertness::Alert);
