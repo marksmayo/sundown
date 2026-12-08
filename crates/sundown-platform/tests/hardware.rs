@@ -16,5 +16,11 @@ fn services_construct() {
     let _ = sundown_platform::theme();
     let _ = sundown_platform::cursor();
     let _ = sundown_platform::color_range_limited();
-    assert!(sundown_platform::timezone_name().is_none_or(|z| z.contains('/') || z == "UTC"));
+    // Any IANA name is fine, including single-word ones like "GMT" or "UTC".
+    let zone = sundown_platform::timezone_name();
+    assert!(
+        zone.as_deref()
+            .is_none_or(|z| !z.is_empty() && !z.contains(char::is_whitespace)),
+        "unexpected time zone name {zone:?}"
+    );
 }
